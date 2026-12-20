@@ -107,7 +107,7 @@ beforeEach(() => {
 });
 
 describe("ShareArtifactButton on a cloud session's file", () => {
-	it("publishes at once, then offers to move the file's open threads to the link", async () => {
+	it("publishes at once with the file's open threads, and offers to move any still left here", async () => {
 		const key = artifactCommentsKey(cloudFile.sessionId, cloudFile.path);
 		useArtifactCommentsStore.getState().addThread(key, { sessionId: cloudFile.sessionId, path: cloudFile.path, name: "report.html" }, { place: { kind: "file" }, body: "Tighten it" });
 		try {
@@ -119,10 +119,12 @@ describe("ShareArtifactButton on a cloud session's file", () => {
 			});
 			const popover = await openPopover(cloudFile);
 			expect(await within(popover).findByText("Published")).toBeTruthy();
+			await waitFor(() => expect(mocks.carry).toHaveBeenCalledExactlyOnceWith(expect.anything(), "abc", key, "(comment on this point)"));
+			// The carry is mocked, so the thread is still here to move.
 			const row = within(popover).getByTestId("share-move-threads");
 			expect(row).toHaveTextContent("1 open thread is still only on this computer");
 			await userEvent.click(within(row).getByRole("button", { name: "Move to page" }));
-			expect(mocks.carry).toHaveBeenCalledExactlyOnceWith(expect.anything(), "abc", key, "(comment on this point)");
+			expect(mocks.carry).toHaveBeenCalledTimes(2);
 		} finally {
 			useArtifactCommentsStore.setState({ pending: {}, sending: [] });
 		}

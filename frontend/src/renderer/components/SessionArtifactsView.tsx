@@ -26,7 +26,6 @@ import { artifactChangeError, artifactKey, canChangeSessionArtifacts, findHostSh
 import { isArchivedSession } from "../lib/standalone-archive";
 import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { useHasChatSurface } from "../lib/chat-context-bus";
-import { mediaPlaybackKey } from "../lib/media-playback";
 import { cn } from "../lib/utils";
 import { useUiStore, type RememberedArtifactsView, type ScrollPosition } from "../stores/ui-store";
 import type { SessionArtifact, WorkspaceSession } from "../types/workspace";
@@ -34,7 +33,7 @@ import { AppBrowserLinkContext } from "./AppLink";
 import { ArtifactActionsMenu, openCloudArtifactsFolder } from "./ArtifactActionsMenu";
 import { artifactAtPath, deliverableArtifacts } from "../../../../packages/shared/artifacts/deliverables";
 import { ShareArtifactButton, useHostShareLinks, useReconciledShareLinks, useShareAvailable } from "./ShareArtifactPopover";
-import { ArtifactCommentsButton, ArtifactCommentsWorkspace, artifactCommentsKind, localCommentsPickable } from "./artifact-comments/ArtifactComments";
+import { artifactCommentsKind, localCommentsPickable } from "./artifact-comments/ArtifactComments";
 import { LocalArtifactCommentsButton } from "./artifact-comments/LocalArtifactComments";
 import { ArtifactChatDock, DAEMON_SEND_MAX_BYTES, daemonSessionSender } from "./artifact-comments/ArtifactChatDock";
 import { closeOneNoteLayer } from "./artifact-comments/ArtifactNoteBox";
@@ -604,7 +603,7 @@ function ArtifactViewerBody({
 	previewVersion,
 	readOnly,
 	noFeedback = false,
-	published = false,
+	publishedSlug = null,
 	save,
 	sendMessage,
 	sessionId,
@@ -636,8 +635,8 @@ function ArtifactViewerBody({
 	readOnly: boolean;
 	/** Offers no feedback to the worker, as for an archived session's files. */
 	noFeedback?: boolean;
-	/** The file has a published link: its comments are the published ones, so the local comments are off. */
-	published?: boolean;
+	/** The file's published link, whose threads its comments are. */
+	publishedSlug?: string | null;
 	/** Sends feedback to a cloud session's worker. */
 	sendMessage?: (message: string) => Promise<void>;
 	sessionId: string;
@@ -690,7 +689,7 @@ function ArtifactViewerBody({
 						rawUrl={artifact.rawUrl}
 						readOnly={readOnly}
 						noFeedback={noFeedback}
-						published={published}
+						publishedSlug={publishedSlug}
 						commentsElsewhere={showingPage}
 						save={save}
 						sendMessage={sendMessage}
@@ -720,7 +719,7 @@ function ArtifactViewerBody({
 							name={artifact.name}
 							onFeedbackRequestConsumed={onFeedbackRequestConsumed}
 							path={artifact.path}
-							published={published}
+							publishedSlug={publishedSlug}
 							sendMessage={sendMessage}
 							sessionId={sessionId}
 						>
@@ -789,7 +788,7 @@ function CloudHtmlArtifactView({
 	onAccessRefused,
 	onFeedbackRequestConsumed,
 	onNavigate,
-	published = false,
+	publishedSlug = null,
 	noFeedback = false,
 	sendMessage,
 	sessionId,
@@ -803,8 +802,8 @@ function CloudHtmlArtifactView({
 	onFeedbackRequestConsumed?: (key: number) => void;
 	/** Called with the path of another file the page opened. */
 	onNavigate: (path: string) => void;
-	/** The page has a published link, so its comments are the published ones. */
-	published?: boolean;
+	/** The page's published link, whose threads its comments are. */
+	publishedSlug?: string | null;
 	/** Offers no feedback to the worker, as for an archived session's files. */
 	noFeedback?: boolean;
 	sendMessage: (message: string) => Promise<void>;
@@ -824,7 +823,7 @@ function CloudHtmlArtifactView({
 			name={artifact.name}
 			onFeedbackRequestConsumed={onFeedbackRequestConsumed}
 			path={artifact.path}
-			published={published}
+			publishedSlug={publishedSlug}
 			sendMessage={sendMessage}
 			sessionId={sessionId}
 		>
@@ -904,12 +903,6 @@ export function SessionArtifactsView({
 	const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null);
 	const [fullscreen, setFullscreen] = useState(false);
 	const [previewVersion, setPreviewVersion] = useState<number | null>(initial.previewVersion);
-	// Comments show the published page in place of the local file, and close with the file.
-	const [commentsOpen, setCommentsOpen] = useState(false);
-	// The published link whose page has appeared: until then the local file
-	// stays in view while the page loads, unseen, over it.
-	const [commentsShownFor, setCommentsShownFor] = useState<string | null>(null);
-	const [publishedOutdated, setPublishedOutdated] = useState(false);
 	const shareAvailable = useShareAvailable();
 	const [zoomController] = useState(() => new ArtifactZoomController(initial.zoom));
 	const [scrollMemory] = useState(() => new ArtifactScrollMemory(initial.scroll));
@@ -966,9 +959,6 @@ export function SessionArtifactsView({
 		if (shownFile.current === selectedPath) return;
 		shownFile.current = selectedPath;
 		setPreviewVersion(null);
-		setCommentsOpen(false);
-		setCommentsShownFor(null);
-		setPublishedOutdated(false);
 	}, [selectedPath]);
 	// Every file, and each look at its page, source or a version, opens at fit and at its top.
 	const shownView = useRef(`${selectedPath}\n${htmlSourcePath}\n${previewVersion}`);
@@ -1158,15 +1148,13 @@ export function SessionArtifactsView({
 	const grid = useVirtualGridRows(listedArtifacts.length);
 	if (selected) {
 		const browserUrl = openInBrowser && !cloud && previewVersion === null ? selected.previewUrl : undefined;
-		// Comments: a published Markdown or HTML file, for whoever sees its Publish button (its owner).
+		// A published file's comments are its link's, for whoever sees its Publish button (its owner).
 		const shareOwner = !editingFile && !session.cloud?.shared && (!session.cloud || cloudOwner);
 		const publishedUrl = cloud || !hostId ? selected.shareUrl : findHostShareLink(hostShareLinks, hostId, session.id, selected)?.url;
 		const commentsKind = artifactCommentsKind(selected.path);
 		const commentsSlug = shareOwner && shareAvailable && commentsKind && publishedUrl ? sharedArtifactLinkId(publishedUrl) : null;
-		const showingComments = commentsOpen && commentsSlug !== null && commentsKind !== null && previewVersion === null && !showingHtmlSource;
-		const commentsCover = showingComments && commentsShownFor === commentsSlug;
 		// Comment mode is only for files where it picks something; selecting text or lines needs no mode.
-		const localCommentButton = !commentsSlug && commentsKind !== null && localCommentsPickable(selected.path) && !archived && !editingFile && previewVersion === null && !showingHtmlSource;
+		const localCommentButton = commentsKind !== null && localCommentsPickable(selected.path) && !archived && !editingFile && previewVersion === null && !showingHtmlSource;
 		return (
 			<ArtifactBarContext.Provider value={bar}>
 			<ArtifactViewerFrame fullscreen={fullscreen} label={selected.name} notesKey={artifactCommentsKey(session.id, selected.path, hostId, selected.id)} onEngagedChange={onViewerEngagedChange} onExitFullscreen={exitFullscreen} onKeyDown={onViewerKeyDown}>
@@ -1205,7 +1193,6 @@ export function SessionArtifactsView({
 								name={selected.name}
 								published={Boolean(selected.shareUrl)}
 								revision={listed?.updatedAt}
-								onOutdatedChange={setPublishedOutdated}
 							/>
 						)) : !hostId ? (
 							<ShareArtifactButton
@@ -1213,7 +1200,6 @@ export function SessionArtifactsView({
 								name={selected.name}
 								published={Boolean(selected.shareUrl)}
 								revision={listed?.updatedAt}
-								onOutdatedChange={setPublishedOutdated}
 							/>
 						) : (
 							// Downloaded from the host through its proxy, then uploaded from here.
@@ -1222,23 +1208,11 @@ export function SessionArtifactsView({
 								name={selected.name}
 								published={Boolean(findHostShareLink(hostShareLinks, hostId, session.id, selected))}
 								revision={listed?.updatedAt}
-								onOutdatedChange={setPublishedOutdated}
 							/>
 						)}
-						{commentsSlug ? (
-							<ArtifactCommentsButton
-								onToggle={() => {
-									setPreviewVersion(null);
-									setHtmlSourcePath(null);
-									setCommentsOpen(!showingComments);
-									setCommentsShownFor(null);
-								}}
-								open={showingComments}
-								slug={commentsSlug}
-							/>
-						) : localCommentButton ? (
-							// Not published: comments wait here, for this session's agent, until sent.
-							<LocalArtifactCommentsButton queueKey={artifactCommentsKey(session.id, selected.path, hostId, selected.id)} />
+						{localCommentButton ? (
+							// Comments wait on the file, or on its link once published, until sent to this session's agent.
+							<LocalArtifactCommentsButton queueKey={artifactCommentsKey(session.id, selected.path, hostId, selected.id)} slug={commentsSlug} />
 						) : null}
 						{fullscreen ? (
 							<Tooltip>
@@ -1272,7 +1246,7 @@ export function SessionArtifactsView({
 				<div className="relative min-h-0 flex-1" ref={setContent}>
 					{/* Only the body: the floating Find bar then sits below the header's actions. */}
 					<ArtifactFindScope identity={`${session.id}:${selected.path}:${previewVersion ?? "live"}:${showingHtmlSource}`} enabled={!cloud && !hostId} className="relative h-full min-h-0 min-w-0">
-					{commentsCover ? null : cloud && !selected.rawUrl ? (
+					{cloud && !selected.rawUrl ? (
 						cloudAccess.isError ? (
 							<PanelMessage action={<RetryButton onClick={() => void cloudAccess.refetch()} />}>{t("artifacts.accessError")}</PanelMessage>
 						) : (
@@ -1289,7 +1263,7 @@ export function SessionArtifactsView({
 								onAccessRefused={accessRefused}
 								onFeedbackRequestConsumed={onRequestConsumed}
 								onNavigate={followFrame}
-								published={commentsSlug !== null}
+								publishedSlug={commentsSlug}
 								sendMessage={sendCloudFeedback}
 								sessionId={session.id}
 								url={selected.rawUrl!}
@@ -1315,7 +1289,7 @@ export function SessionArtifactsView({
 							previewVersion={previewVersion}
 							readOnly={!owner || archived}
 							noFeedback={archived}
-							published={commentsSlug !== null}
+							publishedSlug={commentsSlug}
 							save={cloud && owner && !archived ? saveCloudArtifact : undefined}
 							sendMessage={cloud ? sendCloudFeedback : undefined}
 							sessionId={session.id}
@@ -1327,27 +1301,12 @@ export function SessionArtifactsView({
 						</ListedArtifactPathsContext.Provider>
 						</ArtifactScrollMemoryContext.Provider>
 					)}
-					{showingComments && commentsSlug && commentsKind ? (
-						<div className={cn("absolute inset-0 bg-background", !commentsCover && "invisible")} data-artifact-comment-ui="" data-testid="artifact-comments-layer">
-							<ArtifactCommentsWorkspace
-								kind={commentsKind}
-								mediaKey={mediaPlaybackKey(session.id, selected.path, hostId)}
-								onClose={() => { setCommentsOpen(false); setCommentsShownFor(null); }}
-								onShown={() => setCommentsShownFor(commentsSlug)}
-								outdated={publishedOutdated}
-								sendTarget={{ session, hostId, path: selected.path, name: selected.name }}
-								slug={commentsSlug}
-								title={selected.name}
-							/>
-						</div>
-					) : null}
 					<ArtifactZoomControls controller={zoomController} endRef={setBarEnd} startRef={setBarStart} threads={barThreads} />
 					</ArtifactFindScope>
 				</div>
 				{/* Full screen hides the session's chat, and a session in a terminal has none: its notes
 				    and a line to the agent come along. */}
-				{/* Only where the file takes notes for the agent: not while its published comments are here. */}
-				{(fullscreen || !hasChatSurface) && owner && !archived && !commentsSlug ? (
+				{(fullscreen || !hasChatSurface) && owner && !archived ? (
 					<ArtifactChatDock hostId={hostId} maxBytes={cloud ? undefined : DAEMON_SEND_MAX_BYTES} onOpenSession={fullscreen ? exitFullscreen : undefined} send={dockSend} sessionId={session.id} />
 				) : null}
 			</ArtifactViewerFrame>

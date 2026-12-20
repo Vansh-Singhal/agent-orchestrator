@@ -13,6 +13,7 @@ import { ArtifactCommentChatContext, ThreadView, type ArtifactCommentChat, type 
 import { Button } from "../ui/button";
 import { ArtifactCommentsCountButton } from "./ArtifactCommentsCountButton";
 import { placeBeside, useArtifactOverlay } from "./artifact-overlay";
+import { useArtifactComments } from "./useArtifactComments";
 
 const HIGHLIGHT_NAME = "artifact-comment-pending";
 /** How long a view stays still before text it does not show counts as gone from the file. */
@@ -113,12 +114,13 @@ const threadDrafts = new Map<string, string>();
 /** A thread on an unpublished file, opened from its pin; Esc or a press elsewhere closes it. */
 export function ShownLocalNote({ className, comment, queue }: { className?: string; comment: PendingArtifactComment; queue: ArtifactCommentQueue }) {
 	const { t } = useTranslation();
-	const { canSend, key, owner } = queue;
+	const { canSend, key, owner, published } = queue;
 	const threadId = comment.id;
 	const local = queue.threads.find((thread) => thread.id === threadId);
 	const you = t("artifactComments.you");
-	const thread = useMemo(() => (local ? localThreadAsShared(local, you) : null), [local, you]);
+	const thread = useMemo(() => (published ? published.thread(threadId) ?? null : local ? localThreadAsShared(local, you) : null), [local, published, threadId, you]);
 	const actions = useMemo(() => {
+		if (published) return { ...published.actions, drafts: threadDrafts };
 		const store = () => useArtifactCommentsStore.getState();
 		return {
 			reply: async (id: string, body: string) => store().replyThread(key, id, body),
@@ -129,10 +131,15 @@ export function ShownLocalNote({ className, comment, queue }: { className?: stri
 			removesThread: true,
 			drafts: threadDrafts,
 		} as unknown as ArtifactThreadActions;
-	}, [key, threadId]);
+	}, [key, published, threadId]);
 	const chat = useMemo<ArtifactCommentChat | null>(() => (canSend ? {
-		addToChat: (id, commentId) => useArtifactCommentsStore.getState().addThreadToChat(key, id, commentId, heldArtifactNoteIds(owner.sessionId, owner.hostId)),
-	} : null), [canSend, key, owner]);
+		addToChat: (id, commentId) => {
+			const held = heldArtifactNoteIds(owner.sessionId, owner.hostId);
+			if (!published) return useArtifactCommentsStore.getState().addThreadToChat(key, id, commentId, held);
+			const shown = queue.threads.find((item) => item.id === id);
+			if (shown) useArtifactCommentsStore.getState().addSharedThreadToChat(key, owner, shown, commentId, held);
+		},
+	} : null), [canSend, key, owner, published, queue.threads]);
 	if (!thread) return null;
 	const quote = comment.place.kind === "selection" ? comment.place.quote : undefined;
 	return (
@@ -140,7 +147,7 @@ export function ShownLocalNote({ className, comment, queue }: { className?: stri
 		<div className={cn(selectionToolbarClass, "board-scrollbar max-h-[calc(100vh-2rem)] min-h-0 w-85 max-w-full flex-col flex-nowrap items-stretch gap-3 overflow-y-auto rounded-(--radius-overlay) p-3", className)} data-artifact-comment-ui="" data-local-thread-card="" data-testid="local-thread-card">
 			{quote ? <blockquote className="line-clamp-3 border-l-2 border-border-strong pl-2.5 text-xs leading-5 break-words text-muted-foreground">{quote}</blockquote> : null}
 			<ArtifactCommentChatContext.Provider value={chat}>
-				<ThreadView comments={actions} thread={thread} version={0} viewer={LOCAL_VIEWER} />
+				<ThreadView comments={actions} thread={thread} viewer={published?.viewer ?? LOCAL_VIEWER} />
 			</ArtifactCommentChatContext.Provider>
 		</div>
 	);
@@ -438,7 +445,7 @@ export function UnplacedNoteBox({ comment, queue }: { comment: PendingArtifactCo
 	useDismissShown(boxRef, true);
 	const { available: zoomable } = useArtifactZoomState(useArtifactZoomController());
 	// Above the bar at the foot of the file: the zoom controls, and the threads' controls any thread brings.
-	const footer = useArtifactCommentsStore((state) => (state.pending[queue.key]?.threads?.length ?? 0) > 0);
+	const footer = queue.threads.length > 0;
 	return (
 		<div className={cn("pointer-events-none absolute inset-x-0 top-4 z-10 flex items-end justify-center px-3", zoomable || footer ? "bottom-14" : "bottom-4")} data-artifact-comment-ui="">
 			{/* As wide as chat's box, or the view where a narrow panel holds less; no taller than the view. */}
@@ -449,10 +456,12 @@ export function UnplacedNoteBox({ comment, queue }: { comment: PendingArtifactCo
 	);
 }
 
-/** An unpublished file's Comments button: toggles comment mode, with its count of open threads. */
-export function LocalArtifactCommentsButton({ queueKey }: { queueKey: string }) {
+/** A file's Comments button: toggles comment mode, with its count of open threads, here or on its published link (`slug`). */
+export function LocalArtifactCommentsButton({ queueKey, slug = null }: { queueKey: string; slug?: string | null }) {
 	const { t } = useTranslation();
-	const count = useArtifactCommentsStore((state) => state.pending[queueKey]?.threads?.filter((thread) => !thread.resolvedAt).length ?? 0);
+	const localCount = useArtifactCommentsStore((state) => state.pending[queueKey]?.threads?.filter((thread) => !thread.resolvedAt).length ?? 0);
+	const { openCount } = useArtifactComments(slug, { enabled: Boolean(slug) });
+	const count = slug ? openCount : localCount;
 	const picking = useArtifactCommentsStore((state) => state.pickingFor === queueKey);
 	const setPicking = useArtifactCommentsStore((state) => state.setPicking);
 	const label = t(picking ? "artifactComments.local.pickOff" : "artifactComments.local.pickOn");

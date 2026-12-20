@@ -30,6 +30,13 @@ vi.mock("./MarkdownEditor", () => ({
 		<textarea aria-label="Markdown source" onChange={(event) => onChange(event.target.value)} value={value} />
 	),
 }));
+const linkComments = vi.hoisted(() => ({
+	list: vi.fn(),
+	create: vi.fn(),
+}));
+vi.mock("../hooks/useCloudCp", () => ({
+	useCloudCp: () => ({ client: { listArtifactShareComments: linkComments.list, createArtifactShareThread: linkComments.create }, ready: true, baseUrl: "https://cp.test", userId: "u-1" }),
+}));
 vi.mock("../hooks/usePierreFileHighlight", () => ({ usePierreFileHighlightReady: () => true }));
 vi.mock("./ReadOnlyFileView", () => ({
 	ReadOnlyFileView: ({ detail }: { detail: { binary: boolean; content: string; contentTruncated: boolean; size: number } }) => (
@@ -521,12 +528,18 @@ describe("ArtifactFileView", () => {
 		expect(postMock).not.toHaveBeenCalled();
 	});
 
-	it("leaves a published file's feedback as it was: sent straight to the agent, with no local comments", async () => {
+	it("adds a published file's comment to its link, keeping the selected text in its anchor and nothing on this computer", async () => {
 		fetchMock.mockResolvedValue(new Response("# Plan\n\nCache the session list.", { status: 200 }));
-		postMock.mockResolvedValue({ data: { status: "ok" } });
+		const snapshot = { version: 3, currentVersion: 3, revision: 0, you: { userId: "u-1", isOwner: true }, threads: [] };
+		linkComments.list.mockResolvedValue({ notModified: false, etag: "\"r0-v3-all\"", snapshot });
+		linkComments.create.mockImplementation(async (_link: string, body: { anchor: unknown; body: string; clientId: string; version: number }) => ({
+			id: "t1", version: body.version, status: "open", anchor: body.anchor, createdAt: "2026-12-21T00:00:00Z", updatedAt: "2026-12-21T00:00:00Z", resolvedBy: null, resolvedAt: null, sentToAgentAt: null, sentToAgentCount: 0,
+			comments: [{ id: "c1", threadId: "t1", clientId: body.clientId, author: { id: "u-1", name: "Me" }, body: body.body, createdAt: "2026-12-21T00:00:00Z", editedAt: null, deleted: false }],
+		}));
 		vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 200, 120, 16));
 
-		renderWithQuery(<ArtifactFileView artifactName="plan.md" path="plan.md" published rawUrl={RAW_URL} sessionId="sess-1" />);
+		renderWithQuery(<ArtifactFileView artifactName="plan.md" path="plan.md" publishedSlug="plan-link" rawUrl={RAW_URL} sessionId="sess-1" />);
+		await waitFor(() => expect(linkComments.list).toHaveBeenCalledWith("plan-link", expect.objectContaining({ allVersions: true })));
 
 		const paragraph = await screen.findByText("Cache the session list.");
 		const range = document.createRange();
@@ -536,14 +549,15 @@ describe("ArtifactFileView", () => {
 		fireEvent.pointerUp(paragraph);
 
 		const textbox = await screen.findByRole("textbox", { name: "Feedback for plan.md · selected text" });
-		expect(screen.queryByTestId("artifact-note-box")).not.toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Send to the agent" })).not.toBeInTheDocument();
 		await userEvent.type(textbox, "Use a TTL");
-		await userEvent.click(screen.getByRole("button", { name: "Send feedback" }));
+		fireEvent.keyDown(textbox, { key: "Enter" });
 
-		await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
-		expect(postMock.mock.calls[0][1].body.message as string).toContain("Use a TTL");
-		expect(useArtifactCommentsStore.getState().pending).toEqual({});
+		await waitFor(() => expect(linkComments.create).toHaveBeenCalledTimes(1));
+		expect(linkComments.create).toHaveBeenCalledWith("plan-link", expect.objectContaining({
+			version: 3, body: "Use a TTL", anchor: expect.objectContaining({ path: "body", quote: "Cache the session list.", excerpt: "Cache the session list." }),
+		}));
+		expect(postMock).not.toHaveBeenCalled();
+		expect(notesOn("sess-1", "plan.md")).toBeUndefined();
 	});
 
 	it("keeps added comments on the file, oldest first, with no bar on the file and nothing sent", async () => {
@@ -759,7 +773,7 @@ describe("ArtifactFileView", () => {
 		const base = { targets, status: "idle" as const, statusFor: () => "idle" as const, error: "", begin: vi.fn(), draftFor: (target: unknown) => drafts.get(target) ?? "", setDraft: vi.fn(), cancel: vi.fn(), submit: vi.fn(async () => {}) };
 		render(<FileAnnotationSendBar annotation={{ ...base, add }} surface="focused" />);
 		expect(screen.queryByTestId("file-feedback-bar")).not.toBeInTheDocument();
-		const queue = { key: "k", owner: { sessionId: "s", hostId: undefined, artifactId: undefined, path: "p", name: "p" }, comments: [], threads: [], add, addAt: vi.fn(), canSend: true, send: vi.fn() };
+		const queue = { key: "k", owner: { sessionId: "s", hostId: undefined, artifactId: undefined, path: "p", name: "p" }, comments: [], threads: [], add, addAt: vi.fn(), canSend: true, published: null, send: vi.fn(), setResolved: vi.fn() };
 		const { result } = renderHook(() => useQueuedArtifactAnnotation(base, queue));
 		await act(() => result.current.submit());
 		expect(add.mock.calls.map(([, text]) => text)).toEqual(["One", "Two"]);

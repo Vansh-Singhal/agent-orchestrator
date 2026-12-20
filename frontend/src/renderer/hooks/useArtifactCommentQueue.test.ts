@@ -1,11 +1,70 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook as baseRenderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { artifactCommentsKey, queuedCommentIds, useArtifactCommentsStore } from "../stores/artifact-comments-store";
 import { useUiStore } from "../stores/ui-store";
 import { useArtifactCommentQueue } from "./useArtifactCommentQueue";
 
+const testQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function QueryWrapper({ children }: { children: ReactNode }) {
+	const [client] = useState(testQueryClient);
+	return createElement(QueryClientProvider, { client }, children);
+}
+const renderHook: typeof baseRenderHook = (callback, options) => baseRenderHook(callback, { wrapper: QueryWrapper, ...options });
+
+const link = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), markSent: vi.fn() }));
+vi.mock("./useCloudCp", () => ({
+	useCloudCp: () => ({ client: { listArtifactShareComments: link.list, createArtifactShareThread: link.create, markArtifactShareThreadSent: link.markSent }, ready: true, baseUrl: "https://cp.test", userId: "u-1" }),
+}));
+const linkThread = (id: string, author: string, body: string, status = "open") => ({
+	id, version: 1, status, anchor: { path: "body", tag: "body", textHash: "e3b0c44298fc1c14", excerpt: "", quote: `Text ${id}` },
+	createdAt: "2026-12-21T00:00:00Z", updatedAt: "2026-12-21T00:00:00Z", resolvedBy: null, resolvedAt: null, sentToAgentAt: null, sentToAgentCount: 0,
+	comments: [{ id: `c-${id}`, threadId: id, clientId: `k-${id}`, author: { id: author.toLowerCase(), name: author }, body, createdAt: "2026-12-21T00:00:00Z", editedAt: null, deleted: false }],
+});
+const linkSnapshot = (isOwner: boolean) => ({
+	notModified: false, etag: "\"r0-v1-all\"",
+	snapshot: { version: 1, currentVersion: 1, revision: 0, you: { userId: "u-1", isOwner }, threads: [linkThread("t1", "Sam", "Tighten it"), linkThread("t2", "Ana", "Which Friday?"), linkThread("t3", "Ana", "Done", "resolved")] },
+});
+
+
 const key = artifactCommentsKey("sess-q", "plan.md");
 const artifact = () => useArtifactCommentsStore.getState().pending[key];
+
+describe("useArtifactCommentQueue on a published file", () => {
+	afterEach(() => {
+		useArtifactCommentsStore.setState({ pending: {}, sending: [] });
+		link.list.mockReset();
+		link.markSent.mockReset();
+	});
+
+	it("shows the link's threads, and lets only its owner send everyone's open ones, each with its author", async () => {
+		link.list.mockResolvedValue(linkSnapshot(true));
+		link.markSent.mockResolvedValue(undefined);
+		const sendMessage = vi.fn().mockResolvedValue(undefined);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage, sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads.map((thread) => thread.id)).toEqual(["t1", "t2", "t3"]));
+		expect(result.current.canSend).toBe(true);
+
+		let outcome = "";
+		await act(async () => { outcome = await result.current.send(); });
+		expect(outcome).toBe("sent");
+		const message = sendMessage.mock.calls[0]![0] as string;
+		expect(message).toContain("Sam: Tighten it");
+		expect(message).toContain("Ana: Which Friday?");
+		expect(message).not.toContain("Done");
+		await waitFor(() => expect(link.markSent.mock.calls.map((call) => call[1]).sort()).toEqual(["t1", "t2"]));
+		// Nothing about the link's threads is kept on this computer.
+		expect(artifact()?.threads ?? []).toEqual([]);
+	});
+
+	it("does not let someone else on the link send its threads", async () => {
+		link.list.mockResolvedValue(linkSnapshot(false));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		expect(result.current.canSend).toBe(false);
+	});
+});
 
 describe("useArtifactCommentQueue", () => {
 	afterEach(() => {

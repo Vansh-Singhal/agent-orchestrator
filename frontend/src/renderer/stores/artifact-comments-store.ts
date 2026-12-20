@@ -15,6 +15,8 @@ export type PendingArtifactComment = {
 	threadId?: string;
 	/** The thread's comment it carries; unset: the whole thread. */
 	commentId?: string;
+	/** Its thread is on the file's published link, not kept here: the note keeps its own text. */
+	shared?: true;
 };
 
 /** One comment of a thread on an unpublished artifact: always the person's own. */
@@ -23,6 +25,8 @@ export type LocalThreadComment = {
 	body: string;
 	createdAt: string;
 	editedAt?: string;
+	/** Who wrote it, on a published file's thread; a thread kept here is the person's own. */
+	author?: string;
 };
 
 /** Kept until deleted, resolved or not; adding it to chat leaves it here. */
@@ -96,7 +100,8 @@ function validComments(comments: unknown): PendingArtifactComment[] {
 		&& typeof comment.createdAt === "string" && isPlace(comment.place)
 		&& (comment.stamp === undefined || typeof comment.stamp === "string")
 		&& (comment.threadId === undefined || typeof comment.threadId === "string")
-		&& (comment.commentId === undefined || typeof comment.commentId === "string"));
+		&& (comment.commentId === undefined || typeof comment.commentId === "string")
+		&& (comment.shared === undefined || comment.shared === true));
 }
 
 function validThreads(threads: unknown): LocalArtifactThread[] {
@@ -301,7 +306,7 @@ type ArtifactCommentsState = {
 	settle: (ids: readonly string[]) => void;
 	clear: (key: string) => void;
 	/** Starts a thread on the artifact with its first comment (which may be empty: the place alone); returns its id. */
-	addThread: (key: string, owner: ArtifactCommentsOwner, thread: { place: ArtifactCommentPlace; body: string; stamp?: string }) => string;
+	addThread: (key: string, owner: ArtifactCommentsOwner, thread: { id?: string; place: ArtifactCommentPlace; body: string; stamp?: string }) => string;
 	/** Adds a comment at the end of a thread. */
 	replyThread: (key: string, threadId: string, body: string) => void;
 	/** Changes one of a thread's comments. */
@@ -315,6 +320,8 @@ type ArtifactCommentsState = {
 	removeThreadKeepingNotes: (key: string, threadId: string) => void;
 	/** Puts a thread in the chat box as a note for the next message; it stays on the file. */
 	addThreadToChat: (key: string, threadId: string, commentId?: string, held?: ReadonlySet<string>) => void;
+	/** The same for a thread on the file's published link, which is not kept here. */
+	addSharedThreadToChat: (key: string, owner: ArtifactCommentsOwner, thread: LocalArtifactThread, commentId?: string, held?: ReadonlySet<string>) => void;
 	/** Drops every comment on a session's artifacts, as when the session is deleted. */
 	pruneSession: (sessionId: string, hostId?: string) => void;
 	/** Drops a deleted file's comments; with `pathShared`, notes kept only by its path may be another's and stay. */
@@ -329,9 +336,11 @@ function withComments(pending: Record<string, PendingArtifact>, key: string, own
 	return next;
 }
 
-/** The text a note carries to chat: its comment's, or the whole thread's in order, the empty ones left out. */
+/** The text a note carries to chat: its comment's, or the whole thread's in order, the empty ones left out; a published thread's name their authors. */
 export function threadNoteText(thread: LocalArtifactThread, commentId?: string): string {
-	return thread.comments.filter((comment) => !commentId || comment.id === commentId).map((comment) => comment.body.trim()).filter(Boolean).join("\n\n");
+	return thread.comments.filter((comment) => !commentId || comment.id === commentId)
+		.flatMap((comment) => (comment.body.trim() ? [comment.author ? `${comment.author}: ${comment.body.trim()}` : comment.body.trim()] : []))
+		.join("\n\n");
 }
 
 /** Threads a Send N that did not finish got to the agent, with the text it has: the next one skips them. */
@@ -360,6 +369,21 @@ function changeThreads(state: ArtifactCommentsState, key: string, change: (threa
 	return { pending: withComments(state.pending, key, artifact, freshNotes(artifact.comments, threads, state.sending), threads), shown: shownAmong(state, key, threads) };
 }
 
+/** The chat box with a note of the thread, or of one of its comments, unless one is there already. */
+function threadToChat(state: ArtifactCommentsState, key: string, artifact: PendingArtifact, thread: LocalArtifactThread, commentId: string | undefined, held: ReadonlySet<string> | undefined, shared = false): Partial<ArtifactCommentsState> | ArtifactCommentsState {
+	const threadId = thread.id;
+	if (commentId && !thread.comments.some((comment) => comment.id === commentId)) return state;
+	// Already in the chat box, the comment or its whole thread.
+	if (artifact.comments.some((comment) => comment.threadId === threadId && (!comment.commentId || comment.commentId === commentId) && !state.sending.includes(comment.id))) return state;
+	const note: PendingArtifactComment = {
+		id: crypto.randomUUID(), place: thread.place, feedback: threadNoteText(thread, commentId), createdAt: new Date().toISOString(), threadId,
+		...(commentId ? { commentId } : {}), ...(thread.stamp ? { stamp: thread.stamp } : {}), ...(shared ? { shared: true as const } : {}),
+	};
+	// The thread replaces its own waiting comments, except one a chat message carries or holds for retry.
+	const kept = commentId ? artifact.comments : artifact.comments.filter((comment) => comment.threadId !== threadId || !comment.commentId || state.sending.includes(comment.id) || held?.has(comment.id));
+	return { pending: withComments(state.pending, key, artifact, [...kept, note]) };
+}
+
 /** What is shown, or nothing once its thread is resolved or gone: an Escape would close a card that is not there. */
 function shownAmong({ shown }: ArtifactCommentsState, key: string, threads: readonly LocalArtifactThread[]): ArtifactCommentsState["shown"] {
 	return shown?.key === key && !threads.some((thread) => thread.id === shown.id && !thread.resolvedAt) ? null : shown;
@@ -369,7 +393,7 @@ function shownAmong({ shown }: ArtifactCommentsState, key: string, threads: read
 function freshNotes(notes: PendingArtifactComment[], threads: readonly LocalArtifactThread[], sending: readonly string[]): PendingArtifactComment[] {
 	const byId = new Map(threads.map((thread) => [thread.id, thread]));
 	return notes.flatMap((note) => {
-		if (!note.threadId || sending.includes(note.id)) return [note];
+		if (!note.threadId || note.shared || sending.includes(note.id)) return [note];
 		const thread = byId.get(note.threadId);
 		if (!thread || (note.commentId && !thread.comments.some((item) => item.id === note.commentId))) return [];
 		const feedback = threadNoteText(thread, note.commentId);
@@ -519,8 +543,7 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 		if (!artifact) return state;
 		return { pending: withComments(state.pending, key, artifact, artifact.comments.filter((comment) => state.sending.includes(comment.id))) };
 	}),
-	addThread: (key, owner, { place, body, stamp }) => {
-		const id = crypto.randomUUID();
+	addThread: (key, owner, { id = crypto.randomUUID(), place, body, stamp }) => {
 		const at = new Date().toISOString();
 		set((state) => ({
 			pending: withComments(state.pending, key, state.pending[key] ?? owner, state.pending[key]?.comments ?? [], [
@@ -570,17 +593,9 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 	addThreadToChat: (key, threadId, commentId, held) => set((state) => {
 		const artifact = state.pending[key];
 		const thread = artifact?.threads?.find((item) => item.id === threadId);
-		if (!artifact || !thread || (commentId && !thread.comments.some((comment) => comment.id === commentId))) return state;
-		// Already in the chat box, the comment or its whole thread.
-		if (artifact.comments.some((comment) => comment.threadId === threadId && (!comment.commentId || comment.commentId === commentId) && !state.sending.includes(comment.id))) return state;
-		const note: PendingArtifactComment = {
-			id: crypto.randomUUID(), place: thread.place, feedback: threadNoteText(thread, commentId), createdAt: new Date().toISOString(), threadId,
-			...(commentId ? { commentId } : {}), ...(thread.stamp ? { stamp: thread.stamp } : {}),
-		};
-		// The thread replaces its own waiting comments, except one a chat message carries or holds for retry.
-		const kept = commentId ? artifact.comments : artifact.comments.filter((comment) => comment.threadId !== threadId || !comment.commentId || state.sending.includes(comment.id) || held?.has(comment.id));
-		return { pending: withComments(state.pending, key, artifact, [...kept, note]) };
+		return artifact && thread ? threadToChat(state, key, artifact, thread, commentId, held) : state;
 	}),
+	addSharedThreadToChat: (key, owner, thread, commentId, held) => set((state) => threadToChat(state, key, state.pending[key] ?? { ...owner, comments: [] }, thread, commentId, held, true)),
 	pruneSession: (sessionId, hostId) => set((state) => pruned(state, (entry) => entry.sessionId === sessionId && entry.hostId === artifactCommentsHost(hostId))),
 	pruneArtifact: (sessionId, path, hostId, artifactId, pathShared = false) => set((state) => pruned(state, (entry) => entry.sessionId === sessionId && entry.hostId === artifactCommentsHost(hostId)
 		// A tracked list is the file's anywhere; a path one, only if no other file was renamed from that path.

@@ -62,6 +62,8 @@ const mocks = vi.hoisted(() => ({
 	cloudArtifacts: undefined as boolean | undefined,
 	/** Who each published link opens for, as the link list says. */
 	shareAccess: new Map<string, "restricted" | "anyone">(),
+	/** Set to say whether publishing is available, in place of asking the control plane. */
+	shareAvailable: undefined as boolean | undefined,
 	kept: [] as KeptArtifactSet[],
 	/** Links other people published that open for this person. */
 	shared: [] as CloudCpSharedArtifact[],
@@ -107,10 +109,17 @@ vi.mock("../hooks/useKeptArtifacts", () => ({
 	useKeptArtifacts: () => ({ data: mocks.kept }),
 }));
 
-vi.mock("./ShareArtifactPopover", async (importOriginal) => ({
-	...await importOriginal<typeof import("./ShareArtifactPopover")>(),
-	useReconciledShareLinks: () => mocks.shareAccess,
-}));
+vi.mock("./ShareArtifactPopover", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./ShareArtifactPopover")>();
+	return {
+		...actual,
+		useReconciledShareLinks: () => mocks.shareAccess,
+		useShareAvailable: () => {
+			const available = actual.useShareAvailable();
+			return mocks.shareAvailable ?? available;
+		},
+	};
+});
 
 // These tests are about the live preview a card falls back to; the cached image path has its own tests.
 vi.mock("./ArtifactSnapshotThumbnail", async () => {
@@ -146,8 +155,8 @@ vi.mock("./CloudArtifactFrame", () => ({
 	CloudArtifactFrame: ({ title, url, source }: { title: string; url: string; source?: string }) => <iframe data-source={source ?? "cloud"} data-testid="cloud-artifact-preview" title={title} src={url} />,
 }));
 vi.mock("./ArtifactFileView", () => ({
-	ArtifactFileView: ({ artifact, canSend, cloud, noFeedback, onSent, path, published, rawUrl, readOnly }: { artifact?: { id?: string; version?: string }; canSend?: boolean; cloud?: boolean; noFeedback?: boolean; onSent?: () => void; path: string; published?: boolean; rawUrl?: string; readOnly?: boolean }) => (
-		<div data-testid="artifact-file-preview" data-can-send={canSend === false ? "false" : "true"} data-no-feedback={noFeedback ? "true" : "false"} data-artifact-id={artifact?.id} data-artifact-version={artifact?.version} data-cloud={cloud} data-path={path} data-published={published ? "true" : "false"} data-raw-url={rawUrl} data-read-only={readOnly}>
+	ArtifactFileView: ({ artifact, canSend, cloud, noFeedback, onSent, path, publishedSlug, rawUrl, readOnly }: { artifact?: { id?: string; version?: string }; canSend?: boolean; cloud?: boolean; noFeedback?: boolean; onSent?: () => void; path: string; publishedSlug?: string | null; rawUrl?: string; readOnly?: boolean }) => (
+		<div data-testid="artifact-file-preview" data-can-send={canSend === false ? "false" : "true"} data-no-feedback={noFeedback ? "true" : "false"} data-artifact-id={artifact?.id} data-artifact-version={artifact?.version} data-cloud={cloud} data-path={path} data-published-slug={publishedSlug ?? ""} data-raw-url={rawUrl} data-read-only={readOnly}>
 			{onSent ? <button onClick={onSent} type="button">Sent from the file</button> : null}
 			{onSent ? <button onClick={() => { mocks.slowSend = onSent; }} type="button">Send slowly</button> : null}
 		</div>
@@ -1483,26 +1492,28 @@ describe("ArtifactsView", () => {
 		});
 	});
 
-	it("takes local comments in a preview only while the file is not published, keyed by its identity", async () => {
+	it("takes comments in a preview on the file, or on its link once published, keyed by its identity", async () => {
+		mocks.shareAvailable = true;
+		onTestFinished(() => { mocks.shareAvailable = undefined; });
 		const user = userEvent.setup();
 		const review = session("ao-notes", "Review notes", [{ name: "draft.md", updatedAt: "2026-10-11T10:00:00Z" }, { name: "pricing.md", updatedAt: "2026-10-11T10:00:00Z" }]);
 		review.artifactFiles![0].id = "art-draft";
 		review.artifactFiles![0].rawUrl = "http://127.0.0.1:3002/draft.md?raw=true";
 		review.artifactFiles![1].rawUrl = "http://127.0.0.1:3002/pricing.md?raw=true";
-		review.artifactFiles![1].shareUrl = "https://share.test/pricing";
+		review.artifactFiles![1].shareUrl = "https://viewer.test/artifact/pricing";
 		mocks.workspaces = [{ id: "ao", name: "AO", path: "/code/ao", sessions: [review] }];
 		renderView();
 
 		await user.click(within(artifactList()).getByRole("button", { name: /^draft\.md/ }));
 		const draft = within(screen.getByRole("dialog", { name: "draft.md" })).getByTestId("artifact-file-preview");
-		expect(draft).toHaveAttribute("data-published", "false");
+		expect(draft).toHaveAttribute("data-published-slug", "");
 		expect(draft).toHaveAttribute("data-artifact-id", "art-draft");
 		expect(draft).toHaveAttribute("data-artifact-version", "2026-10-11T10:00:00Z");
 		await user.keyboard("{Escape}");
 		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
 		await user.click(within(artifactList()).getByRole("button", { name: /^pricing\.md/ }));
-		expect(within(screen.getByRole("dialog", { name: "pricing.md" })).getByTestId("artifact-file-preview")).toHaveAttribute("data-published", "true");
+		expect(within(screen.getByRole("dialog", { name: "pricing.md" })).getByTestId("artifact-file-preview")).toHaveAttribute("data-published-slug", "pricing");
 	});
 
 	it("keeps a published PDF's own comments in its preview, as its page takes none", async () => {
@@ -1515,7 +1526,7 @@ describe("ArtifactsView", () => {
 
 		await user.click(within(artifactList()).getByRole("button", { name: /^report\.pdf/ }));
 		const preview = within(screen.getByRole("dialog", { name: "report.pdf" })).getByTestId("artifact-file-preview");
-		expect(preview).toHaveAttribute("data-published", "false");
+		expect(preview).toHaveAttribute("data-published-slug", "");
 		expect(preview).toHaveAttribute("data-no-feedback", "false");
 	});
 

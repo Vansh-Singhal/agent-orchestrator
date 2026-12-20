@@ -20,7 +20,7 @@ export function ArtifactPageFeedback({
 	name,
 	onFeedbackRequestConsumed,
 	path,
-	published = false,
+	publishedSlug = null,
 	noFeedback = false,
 	canSend = true,
 	onSent,
@@ -37,8 +37,8 @@ export function ArtifactPageFeedback({
 	name: string;
 	onFeedbackRequestConsumed?: (key: number) => void;
 	path: string;
-	/** The page has a published link: its comments are the published ones, and feedback here goes straight to the agent. */
-	published?: boolean;
+	/** The page's published link, whose threads its comments are. */
+	publishedSlug?: string | null;
 	/** Offers no feedback to the worker, as for an archived session's files. */
 	noFeedback?: boolean;
 	/** The session takes messages: unset for an archived or deleted one, whose comments stay but cannot be sent. */
@@ -51,9 +51,9 @@ export function ArtifactPageFeedback({
 }) {
 	const { t } = useTranslation();
 	const boxes = useFileAnnotation(sessionId, { hostId, source: name, sendMessage });
-	// An unpublished page's comments, on its elements or the whole file, are threads on it.
-	const local = !published && !noFeedback;
-	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name, onSent, path, sendMessage, sessionId });
+	// The page's comments, on its elements or the whole file, are threads on it (on its link once published).
+	const local = !noFeedback;
+	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
 	const annotation = useQueuedArtifactAnnotation(boxes, queue, local);
 	const pageRef = useRef<HTMLDivElement>(null);
 	// Comment mode ends with the page.

@@ -536,7 +536,7 @@ function usePublishedShare(file: CloudShareFile | null, scope: ShareScope, revis
  * click puts the newer version on the same link and opens the popover on it.
  * For a video the button is disabled and says why.
  */
-export function ShareArtifactButton({ file, name, className, iconOnly = false, revision = "", published = false, onOutdatedChange }: {
+export function ShareArtifactButton({ file, name, className, iconOnly = false, revision = "", published = false }: {
 	file: Omit<CloudShareFile, "baseUrl" | "shareId">;
 	name: string;
 	className?: string;
@@ -545,8 +545,6 @@ export function ShareArtifactButton({ file, name, className, iconOnly = false, r
 	revision?: string;
 	/** Whether the artifact list has the file published: the label until the button's own check answers. */
 	published?: boolean;
-	/** Told whether the link serves an older version of the file (the amber dot), as each check answers. */
-	onOutdatedChange?: (outdated: boolean) => void;
 }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
@@ -560,7 +558,6 @@ export function ShareArtifactButton({ file, name, className, iconOnly = false, r
 	const video = isUnplayableShareVideo(file.path);
 	const publishing = usePublishing(pendingKey(baseUrl, file));
 	const { share, outdated, checked } = usePublishedShare(available && signedIn && !video ? { ...file, baseUrl } : null, scope, `${revision}:${checks}:${publishing}`);
-	useEffect(() => onOutdatedChange?.(outdated), [onOutdatedChange, outdated]);
 	// What the panel does on opening is fixed when it opens, so a check that
 	// lands while it is open never starts a second publish.
 	const [republishOnOpen, setRepublishOnOpen] = useState(false);
@@ -678,12 +675,12 @@ function SharePanel({
 	const [privateLinks, setPrivateLinks] = useState(false);
 	// Who a file on this computer is for, set before its Publish uploads it.
 	const [stagedAccess, setStagedAccess] = useState<CloudShareAccess>("restricted");
-	// The threads left on the file before it was published: kept on the new link, or left here. Off unless chosen.
+	// The threads left on the file before it was published: kept on the new link unless chosen otherwise, or left here.
 	const threadsKey = artifactCommentsKey(file.sessionId, file.path, file.hostId, file.artifactId);
 	// A published page that shows no comments (a PDF's) is offered none: they would be lost from sight.
 	const pageTakesThreads = artifactCommentsKind(file.path) !== null;
 	const openThreads = useArtifactCommentsStore((state) => (pageTakesThreads ? state.pending[threadsKey]?.threads?.filter((thread) => !thread.resolvedAt).length : undefined) ?? 0);
-	const [keepThreads, setKeepThreads] = useState(false);
+	const [keepThreads, setKeepThreads] = useState(true);
 	const movingThreads = useCarryingThreads(threadsKey);
 	const { client: cloudClient } = useCloudCp();
 	const [staged, setStaged] = useState<string[]>([]);

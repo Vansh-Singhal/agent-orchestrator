@@ -68,8 +68,9 @@ export function isLostAccess(error: unknown): boolean {
 }
 
 /**
- * One published link's comments for the signed-in person: the current
- * version's snapshot, read with its ETag so an unchanged read is a 304.
+ * One published link's comments for the signed-in person: every version's
+ * threads (the snapshot's version is the current one), read with its ETag so
+ * an unchanged read is a 304.
  * Read once when a published file opens (the header count) and again when
  * the window regains focus; while `panelOpen`, also every 30 seconds while
  * the document is visible, and right after each of this person's writes.
@@ -91,11 +92,11 @@ export function useArtifactComments(slug: string | null, { panelOpen = false, en
 		retry: (count, error) => !isLostAccess(error) && count < 1,
 		queryFn: async ({ signal }): Promise<Cached> => {
 			const previous = queryClient.getQueryData<Cached>(key);
-			const result = await client.listArtifactShareComments(slug!, { signal, ...(previous?.etag ? { etag: previous.etag } : {}) });
+			const result = await client.listArtifactShareComments(slug!, { signal, allVersions: true, ...(previous?.etag ? { etag: previous.etag } : {}) });
 			if (result.notModified) {
 				// Same object: nothing downstream redraws.
 				if (previous) return previous;
-				const fresh = await client.listArtifactShareComments(slug!, { signal });
+				const fresh = await client.listArtifactShareComments(slug!, { signal, allVersions: true });
 				if (fresh.notModified) throw new CloudCpError("The control plane answered 304 to a first read.", { status: 304 });
 				return { snapshot: fresh.snapshot, etag: fresh.etag };
 			}
@@ -128,8 +129,8 @@ export function useArtifactComments(slug: string | null, { panelOpen = false, en
 	}, [key, queryClient]);
 
 	const actions = useMemo(() => ({
-		createThread: (anchor: ArtifactCommentAnchor, body: string, clientId: string) => {
-			const version = query.data?.snapshot.version ?? 1;
+		/** On `version`, or the current one. */
+		createThread: (anchor: ArtifactCommentAnchor, body: string, clientId: string, version = query.data?.snapshot.version ?? 1) => {
 			return write(
 				{ kind: "thread", clientId, anchor, body, at: new Date().toISOString() },
 				() => client.createArtifactShareThread(slug!, { version, anchor, body, clientId }),
@@ -169,6 +170,7 @@ export function useArtifactComments(slug: string | null, { panelOpen = false, en
 
 	const openCount = snapshot?.threads.filter((thread) => thread.status === "open").length ?? 0;
 	return {
+		client,
 		snapshot,
 		openCount,
 		isLoading: query.isPending && query.fetchStatus !== "idle",

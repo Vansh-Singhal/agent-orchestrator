@@ -52,7 +52,7 @@ export function ArtifactFileView({
 	noFeedback = false,
 	canSend = true,
 	onSent,
-	published = false,
+	publishedSlug = null,
 	commentsElsewhere = false,
 	cloud = false,
 	artifactRoot,
@@ -83,8 +83,8 @@ export function ArtifactFileView({
 	canSend?: boolean;
 	/** Runs once comments were sent from here, as the Artifacts page opens the session. */
 	onSent?: () => void;
-	/** The file has a published link: its comments are the published ones, so feedback here goes straight to the agent, as before local comments. */
-	published?: boolean;
+	/** The file's published link, whose threads its comments are. */
+	publishedSlug?: string | null;
 	/** Another view of the file takes its comments (its HTML page, over this hidden view): none here, or both lists would open and close each other. */
 	commentsElsewhere?: boolean;
 	/** Told whenever the file enters or leaves edit mode. */
@@ -106,9 +106,9 @@ export function ArtifactFileView({
 	menuActions?: ArtifactMenuActions;
 }) {
 	const boxes = useFileAnnotation(sessionId, { hostId, source: artifactName, sendMessage });
-	// An unpublished file's comments are threads on it, sent to the agent from here.
-	const local = !noFeedback && !published && !commentsElsewhere;
-	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name: artifactName, onSent, path, sendMessage, sessionId });
+	// The file's comments are threads on it (on its link once published), sent to the agent from here.
+	const local = !noFeedback && !commentsElsewhere;
+	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name: artifactName, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
 	const annotation = useQueuedArtifactAnnotation(boxes, queue, local);
 	const hasThreads = local && queue.threads.length > 0;
 	// Comment mode, from the header's Comments button: a click picks a block of the page.

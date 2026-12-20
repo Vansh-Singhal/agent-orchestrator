@@ -1,4 +1,6 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render as baseRender, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, useState, type ReactElement, type ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { imageCommentAnchor } from "../../../shared/artifact-comments";
@@ -7,6 +9,14 @@ import { artifactCommentsKey, useArtifactCommentsStore } from "../../stores/arti
 import { TooltipProvider } from "../ui/tooltip";
 import { closeOneNoteLayer } from "./ArtifactNoteBox";
 import { LocalArtifactThreadsFooter } from "./LocalArtifactThreadsFooter";
+
+const testQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function QueryWrapper({ children }: { children: ReactNode }) {
+	const [client] = useState(testQueryClient);
+	return createElement(QueryClientProvider, { client }, children);
+}
+const render = ((ui: ReactElement, options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: QueryWrapper, ...options })) as typeof baseRender;
+
 
 const key = artifactCommentsKey("sess-1", "plan.md");
 const owner = { sessionId: "sess-1", path: "plan.md", name: "plan.md" };
