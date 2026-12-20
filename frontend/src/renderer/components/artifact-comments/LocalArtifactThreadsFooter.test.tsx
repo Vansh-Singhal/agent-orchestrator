@@ -4,7 +4,7 @@ import { createElement, useState, type ReactElement, type ReactNode } from "reac
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { imageCommentAnchor } from "../../../shared/artifact-comments";
-import { useArtifactCommentQueue } from "../../hooks/useArtifactCommentQueue";
+import { useArtifactCommentQueue, type ArtifactCommentQueue } from "../../hooks/useArtifactCommentQueue";
 import { artifactCommentsKey, useArtifactCommentsStore } from "../../stores/artifact-comments-store";
 import { TooltipProvider } from "../ui/tooltip";
 import { closeOneNoteLayer } from "./ArtifactNoteBox";
@@ -33,6 +33,22 @@ function WideFooter({ path }: { path: string }) {
 
 describe("LocalArtifactThreadsFooter", () => {
 	afterEach(() => useArtifactCommentsStore.setState({ pending: {}, sending: [], outdated: {}, shown: null }));
+
+	it("offers to move threads only kept here onto the published page, and says which did not go", async () => {
+		const moveHere = vi.fn().mockResolvedValue({ failed: 1, partial: 0 });
+		const queue: ArtifactCommentQueue = {
+			key, owner: { ...owner, hostId: undefined, artifactId: undefined }, comments: [], threads: [], add: vi.fn(), addAt: vi.fn(), canSend: true, checkedLines: new Set(), send: vi.fn(), setResolved: vi.fn(),
+			published: { thread: () => undefined, actions: {} as never, viewer: { userId: "u-1", isOwner: true }, keptHere: 2, moveHere },
+		};
+		render(<TooltipProvider><LocalArtifactThreadsFooter queue={queue} /></TooltipProvider>);
+
+		await userEvent.click(screen.getByRole("button", { name: "Review" }));
+		const row = screen.getByTestId("threads-kept-here");
+		expect(row).toHaveTextContent("2 open threads are still only on this computer");
+		await userEvent.click(screen.getByRole("button", { name: "Move to page" }));
+		expect(moveHere).toHaveBeenCalledOnce();
+		expect(await screen.findByText("1 thread couldn't go on the published page. It stays on this computer.")).toBeInTheDocument();
+	});
 
 	it("sends this file's open threads in chat at once, and keeps them on the file", async () => {
 		const store = useArtifactCommentsStore.getState();

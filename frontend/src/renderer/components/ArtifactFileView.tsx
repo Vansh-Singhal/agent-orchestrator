@@ -110,7 +110,8 @@ export function ArtifactFileView({
 	const local = !noFeedback && !commentsElsewhere;
 	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name: artifactName, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
 	const annotation = useQueuedArtifactAnnotation(boxes, queue, local);
-	const hasThreads = local && queue.threads.length > 0;
+	// The threads bar shows for the link's threads, and for threads only kept here on a published file.
+	const hasThreads = local && queue.threads.length + (queue.published?.keptHere ?? 0) > 0;
 	// Comment mode, from the header's Comments button: a click picks a block of the page.
 	const picking = useArtifactCommentsStore((state) => state.pickingFor === queue.key) && local;
 	const stopPicking = useCallback(() => useArtifactCommentsStore.getState().setPicking(null), []);

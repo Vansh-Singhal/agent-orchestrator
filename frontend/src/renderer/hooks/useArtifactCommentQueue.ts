@@ -87,6 +87,24 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 	useEffect(() => {
 		if (snapshot) useArtifactCommentsStore.getState().syncSharedNotes(key, linkThreads);
 	}, [key, linkThreads, snapshot]);
+	// A link thread's card closes once the thread is resolved or gone, so Escape is not spent on it; one
+	// asked for while already resolved (a chat note's) opens in the thread list instead.
+	const shownId = useArtifactCommentsStore((state) => (state.shown?.key === key ? state.shown.id : null));
+	const lastShown = useRef<string | null>(null);
+	useEffect(() => {
+		if (!publishedSlug || !shownId) {
+			lastShown.current = shownId;
+			return;
+		}
+		if (!snapshot) return;
+		const asked = shownId !== lastShown.current;
+		lastShown.current = shownId;
+		const thread = [...linkThreads, ...localThreads].find((item) => item.id === shownId);
+		if (thread && !thread.resolvedAt) return;
+		const store = useArtifactCommentsStore.getState();
+		store.setShown(null);
+		if (asked && thread) store.setListed({ key, id: thread.id });
+	}, [key, linkThreads, localThreads, publishedSlug, shownId, snapshot]);
 	// Only a published file's owner sends its threads, everyone's, to the agent.
 	const canSend = sessionTakesMessages && (!publishedSlug || Boolean(snapshot?.you.isOwner));
 	const comments = useMemo(() => threads.filter((thread) => !thread.resolvedAt).map((thread): PendingArtifactComment => ({
@@ -138,16 +156,18 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		return outcome.left > 0 ? "tooLong" : outcome.held > 0 ? "waiting" : outcome.sent > 0 ? "sent" : "tooLong";
 	}, [hostId, key, markSent, onSent, owner, publishedSlug, sendMessage, sessionId, t]);
 
-	const { createThread } = link;
+	const { createThread, refetch } = link;
 	const versionRef = useRef(snapshot?.version);
 	versionRef.current = snapshot?.version;
 	/** A new thread on the link; one the link did not take stays here, with the id moving it later keeps. */
 	const addOnLink = useCallback(async (place: ArtifactCommentPlace, body: string, then: ArtifactCommentThen) => {
 		const id = crypto.randomUUID();
-		const version = versionRef.current ?? 1;
 		const { showGlobalToast } = useUiStore.getState();
 		let made: LocalArtifactThread | null;
 		try {
+			// Before the link's first read, its current version is read first: a thread goes on the version shown.
+			const version = versionRef.current ?? (await refetch()).data?.snapshot.version;
+			if (version === undefined) throw new Error("The published link could not be read.");
 			// The link takes no empty comment: a place alone says so, as Move to page does.
 			const start = await publishedThreadFor(place, path, body || t("artifactComments.local.pointComment"));
 			made = publishedThreadAsLocal(await createThread(start.anchor, start.body, await versionClientId(id, version), version));
@@ -168,7 +188,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 			(outcome) => (outcome === "sent" ? showGlobalToast(t("browser.sent"), undefined, "success") : showGlobalToast(t(sendOutcomeKey(outcome)), undefined, "error")),
 			(error: unknown) => showGlobalToast(sendErrorMessage(error, t), undefined, "error"),
 		);
-	}, [canSend, createThread, key, owner, path, send, sessionTakesMessages, stamp, t]);
+	}, [canSend, createThread, key, owner, path, refetch, send, stamp, t]);
 
 	/** `then`: "chat" also puts the thread in the chat box; "send" sends it to the agent now. */
 	const addAt = useCallback((place: ArtifactCommentPlace, feedback: string, then: ArtifactCommentThen = "note") => {
@@ -191,7 +211,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 	}, [addOnLink, canSend, key, owner, publishedSlug, send, stamp, t]);
 	const add = useCallback((target: FileAnnotationTarget, feedback: string, then: ArtifactCommentThen = "note") => addAt(artifactCommentPlace(target), feedback, then), [addAt]);
 
-	const { client, edit, refetch, remove, reply, setStatus } = link;
+	const { client, edit, remove, reply, setStatus } = link;
 	const keptHere = publishedSlug ? localThreads.filter((thread) => !thread.resolvedAt).length : 0;
 	const emptyText = t("artifactComments.local.pointComment");
 	const published = useMemo<PublishedThreads | null>(() => (publishedSlug ? {

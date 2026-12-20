@@ -17,6 +17,12 @@ describe("published threads", () => {
 		expect(publishedPlace(anchor)).toEqual(place);
 	});
 
+	it("finds a range of lines by its first line, as the page's anchors are", async () => {
+		const anchor = await publishedAnchor({ kind: "line", line: 3, endLine: 5, code: "const a = 1;\nconst b = 2;\nconst c = 3;" }, "main.ts");
+		expect(anchor).toEqual(await publishedAnchor({ kind: "line", line: 3, endLine: 5, code: "const a = 1;" }, "main.ts"));
+		expect(publishedPlace(anchor)).toEqual({ kind: "line", line: 3, endLine: 5, code: "const a = 1;" });
+	});
+
 	it("puts a whole picture or video where its page shows comments", async () => {
 		expect(await publishedAnchor({ kind: "file" }, "shot.png")).toEqual(imageCommentAnchor({ x: 0, y: 0, w: 1, h: 1 }));
 		expect(await publishedAnchor({ kind: "file" }, "demo.mp4")).toEqual(videoCommentAnchor(0));

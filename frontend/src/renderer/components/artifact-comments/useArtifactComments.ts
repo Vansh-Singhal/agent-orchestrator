@@ -26,7 +26,7 @@ type PendingWrite =
 	| { kind: "status"; clientId: string; threadId: string; status: ArtifactCommentThreadStatus };
 
 /** Marks a comment or thread that only exists on this screen so far. */
-export const PENDING_ID_PREFIX = "pending:";
+const PENDING_ID_PREFIX = "pending:";
 
 export function isPendingId(id: string): boolean {
 	return id.startsWith(PENDING_ID_PREFIX);

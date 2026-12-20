@@ -18978,8 +18978,9 @@ components:
           description: >-
             The exact text the thread was started on, when a reader selected
             text rather than a whole element: a viewer finds it again in the
-            page and highlights it. Element anchors only. A control plane
-            from before quote drops it.
+            page and highlights it. Element anchors only. Not only
+            whitespace, and no NUL. A control plane from before quote drops
+            it.
         kind:
           type: string
           enum: [element, lines, image, video]

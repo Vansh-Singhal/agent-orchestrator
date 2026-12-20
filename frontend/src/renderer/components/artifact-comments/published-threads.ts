@@ -56,7 +56,8 @@ export async function publishedAnchor(place: ArtifactCommentPlace, path: string)
 			if (isTable(path)) return place.code ? quoteAnchor(place.code) : wholeFileAnchor(path);
 			// A page's or picture's source line is not on its published page: it goes on the whole of it.
 			if (artifactCommentsKind(path) !== "text") return wholeFileAnchor(path);
-			const code = place.code ?? "";
+			// A range is found by its first line, as the page's anchors are; the lines say how far it runs.
+			const code = (place.code ?? "").split("\n")[0] ?? "";
 			return {
 				path: `${TEXT_LINE_PATH}${place.line}`, tag: "span", textHash: await artifactAnchorTextHash(code), excerpt: artifactAnchorExcerpt(code),
 				kind: "lines", lines: { start: place.line, end: place.endLine ?? place.line },

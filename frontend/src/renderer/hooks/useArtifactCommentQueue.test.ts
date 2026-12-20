@@ -13,9 +13,9 @@ function QueryWrapper({ children }: { children: ReactNode }) {
 }
 const renderHook: typeof baseRenderHook = (callback, options) => baseRenderHook(callback, { wrapper: QueryWrapper, ...options });
 
-const link = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), markSent: vi.fn() }));
+const link = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), markSent: vi.fn(), setStatus: vi.fn() }));
 vi.mock("./useCloudCp", () => ({
-	useCloudCp: () => ({ client: { listArtifactShareComments: link.list, createArtifactShareThread: link.create, markArtifactShareThreadSent: link.markSent }, ready: true, baseUrl: "https://cp.test", userId: "u-1" }),
+	useCloudCp: () => ({ client: { listArtifactShareComments: link.list, createArtifactShareThread: link.create, markArtifactShareThreadSent: link.markSent, setArtifactShareThreadStatus: link.setStatus }, ready: true, baseUrl: "https://cp.test", userId: "u-1" }),
 }));
 const linkThread = (id: string, author: string, body: string, status = "open") => ({
 	id, version: 1, status, anchor: { path: "body", tag: "body", textHash: "e3b0c44298fc1c14", excerpt: "", quote: `Text ${id}` },
@@ -37,6 +37,8 @@ describe("useArtifactCommentQueue on a published file", () => {
 		link.list.mockReset();
 		link.create.mockReset();
 		link.markSent.mockReset();
+		link.setStatus.mockReset();
+		useArtifactCommentsStore.setState({ shown: null, listed: null });
 	});
 
 	it("shows the link's threads, and lets only its owner send everyone's open ones, each with its author", async () => {
@@ -79,6 +81,42 @@ describe("useArtifactCommentQueue on a published file", () => {
 		expect(artifact()?.threads ?? []).toEqual([]);
 	});
 
+	it("puts a comment made before the link was read on the version the link is at", async () => {
+		const at3 = linkSnapshot(false);
+		at3.snapshot.version = 3;
+		at3.snapshot.currentVersion = 3;
+		link.list.mockResolvedValue(at3);
+		link.create.mockImplementation(async (_slug: string, request: { body: string }) => linkThread("t9", "Me", request.body));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		act(() => result.current.addAt({ kind: "file" }, "Early"));
+		await waitFor(() => expect(link.create).toHaveBeenCalledOnce());
+		expect(link.create.mock.calls[0]![1]).toMatchObject({ version: 3, body: "Early" });
+	});
+
+	it("closes a link thread's card once it is resolved, and opens one asked for while resolved in the thread list", async () => {
+		link.list.mockResolvedValue(linkSnapshot(true));
+		link.setStatus.mockImplementation(async (_slug: string, id: string, status: string) => ({ ...linkThread(id, "Sam", "Tighten it"), status }));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => useArtifactCommentsStore.getState().setShown({ key: result.current.key, id: "t1" }));
+		act(() => result.current.setResolved("t1", true));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().shown).toBeNull());
+		expect(useArtifactCommentsStore.getState().listed).toBeNull();
+
+		act(() => useArtifactCommentsStore.getState().setShown({ key: result.current.key, id: "t3" }));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().listed).toEqual({ key: result.current.key, id: "t3" }));
+		expect(useArtifactCommentsStore.getState().shown).toBeNull();
+	});
+
+	it("says so when reopening a link thread fails", async () => {
+		link.list.mockResolvedValue(linkSnapshot(true));
+		link.setStatus.mockRejectedValue(new Error("offline"));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => result.current.setResolved("t3", false));
+		await waitFor(() => expect(useUiStore.getState().globalToast?.title).toBe("Couldn't save the change."));
+	});
+
 	it("keeps a thread the link did not take on this computer, and still sends it when asked", async () => {
 		link.list.mockResolvedValue(linkSnapshot(true));
 		link.create.mockRejectedValue(new Error("offline"));
@@ -88,7 +126,7 @@ describe("useArtifactCommentQueue on a published file", () => {
 		act(() => result.current.addAt({ kind: "file" }, "Add a summary", "send"));
 		await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
 		expect(sendMessage.mock.calls[0]![0]).toContain("Add a summary");
-		expect(artifact()?.threads.map((thread) => thread.comments[0]?.body)).toEqual(["Add a summary"]);
+		expect(artifact()?.threads?.map((thread) => thread.comments[0]?.body)).toEqual(["Add a summary"]);
 		expect(result.current.published?.keptHere).toBe(1);
 		// Kept here, it was never on the link: nothing there is marked sent.
 		expect(link.markSent).not.toHaveBeenCalled();

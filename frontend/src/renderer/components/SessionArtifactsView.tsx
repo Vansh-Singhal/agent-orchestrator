@@ -1149,7 +1149,8 @@ export function SessionArtifactsView({
 	if (selected) {
 		const browserUrl = openInBrowser && !cloud && previewVersion === null ? selected.previewUrl : undefined;
 		// A published file's comments are its link's, for whoever sees its Publish button (its owner).
-		const shareOwner = !editingFile && !session.cloud?.shared && (!session.cloud || cloudOwner);
+		// Editing keeps them: the comments button hides, but the threads are still the link's.
+		const shareOwner = !session.cloud?.shared && (!session.cloud || cloudOwner);
 		const publishedUrl = cloud || !hostId ? selected.shareUrl : findHostShareLink(hostShareLinks, hostId, session.id, selected)?.url;
 		const commentsKind = artifactCommentsKind(selected.path);
 		const commentsSlug = shareOwner && shareAvailable && commentsKind && publishedUrl ? sharedArtifactLinkId(publishedUrl) : null;

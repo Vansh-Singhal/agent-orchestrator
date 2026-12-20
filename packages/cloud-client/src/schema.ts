@@ -9092,7 +9092,7 @@ export interface components {
             textHash: string;
             /** @description Up to 120 characters of the element's text, kept for the agent message and diagnostics. Never shown in the comments UI. */
             excerpt: string;
-            /** @description The exact text the thread was started on, when a reader selected text rather than a whole element: a viewer finds it again in the page and highlights it. Element anchors only. A control plane from before quote drops it. */
+            /** @description The exact text the thread was started on, when a reader selected text rather than a whole element: a viewer finds it again in the page and highlights it. Element anchors only. Not only whitespace, and no NUL. A control plane from before quote drops it. */
             quote?: string;
             /**
              * @description What the thread is on. Absent means element: an element of an HTML or rendered Markdown page, picked by the comment bridge. lines: a line or range of lines of a text page (rows of a table page); path, tag, textHash and excerpt describe the first line and lines holds the range. image: a point or rectangle of an image (region). video: a moment of a video (time), optionally a point or rectangle of that frame (region). For image and video the path is body>img:1 or body>video:1, the tag img or video, the textHash that of empty text (e3b0c44298fc1c14) and the excerpt empty. Clients skip threads whose kind they don't know. lines only with kind lines; region only with image (required) or video (optional); time only with video (required).
