@@ -280,6 +280,7 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 	const { t } = useTranslation();
 	const queueKey = queue.key;
 	const comments = queue.comments;
+	const checkedLines = queue.checkedLines;
 	const toggleShown = useArtifactCommentsStore((state) => state.toggleShown);
 	const setOutdated = useArtifactCommentsStore((state) => state.setOutdated);
 	const shownId = useArtifactCommentsStore((state) => (state.shown?.key === queueKey ? state.shown.id : null));
@@ -293,6 +294,13 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 		const quoted = numbered.filter(({ comment }) => comment.place.kind === "selection");
 		// A code or JSON file's line notes, beside their first line while it is drawn.
 		const lined = numbered.filter(({ comment }) => comment.place.kind === "line");
+		// A line thread from an earlier published version is outdated once its line holds other text.
+		const checked = lined.filter(({ comment }) => checkedLines.has(comment.id) && comment.place.kind === "line" && comment.place.code);
+		const checkedIds = new Set(checked.map(({ comment }) => comment.id));
+		const withLines = (ids: readonly string[], changed: readonly string[] | null) => {
+			const known = changed ?? (useArtifactCommentsStore.getState().outdated[queueKey] ?? []).filter((id) => checkedIds.has(id));
+			return [...ids.filter((id) => !checkedIds.has(id)), ...known];
+		};
 		const { Highlight, registry } = highlights();
 		let frame = 0;
 		let settle = 0;
@@ -310,6 +318,13 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 		};
 		const place = () => {
 			watchRows();
+			// Lines are read only where they are drawn, in code view.
+			const changedLines = container.querySelector("diffs-container") ? checked.flatMap(({ comment }) => {
+				if (comment.place.kind !== "line" || !comment.place.code) return [];
+				const row = codeLineRow(container, comment.place.line);
+				const code = comment.place.code.replace(/\s+/g, "");
+				return row && !(row.textContent ?? "").replace(/\s+/g, "").includes(code) ? [comment.id] : [];
+			}) : null;
 			// The page's text is read once for every comment.
 			const index = quoted.length > 0 ? quoteIndex(container) : undefined;
 			const found = quoted.flatMap(({ comment, number }) => {
@@ -317,14 +332,17 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 				return range ? [{ id: comment.id, number, range }] : [];
 			});
 			// Code view (a shadow tree this search does not read) and a sorted table (rows out of order) decide nothing.
-			if (container.querySelector("diffs-container, [data-table-sorted]")) window.clearTimeout(settle);
+			if (container.querySelector("diffs-container, [data-table-sorted]")) {
+				window.clearTimeout(settle);
+				if (changedLines) setOutdated(queueKey, withLines(useArtifactCommentsStore.getState().outdated[queueKey] ?? [], changedLines));
+			}
 			// Once shown (not loading or an error), a quote the file no longer has makes its thread outdated.
 			else if (!container.querySelector("[data-file-panel-message]")) {
 				const placed = new Set(found.map(({ id }) => id));
 				const missing = quoted.filter(({ comment }) => !placed.has(comment.id));
 				const before = useArtifactCommentsStore.getState().outdated[queueKey] ?? [];
 				// Text drawn since is current at once; text not drawn yet is not outdated until known.
-				setOutdated(queueKey, before.filter((id) => missing.some(({ comment }) => comment.id === id)));
+				setOutdated(queueKey, withLines(before.filter((id) => missing.some(({ comment }) => comment.id === id)), changedLines));
 				window.clearTimeout(settle);
 				const pdf = container.querySelector("[data-pdf-document]");
 				if (pdf) {
@@ -342,11 +360,11 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 					}
 					if (pdfText !== undefined) {
 						const text = pdfText;
-						setOutdated(queueKey, missing.flatMap(({ comment }) => (comment.place.kind === "selection" && !text.includes(comment.place.quote.replace(/\s+/g, "")) ? [comment.id] : [])));
+						setOutdated(queueKey, withLines(missing.flatMap(({ comment }) => (comment.place.kind === "selection" && !text.includes(comment.place.quote.replace(/\s+/g, "")) ? [comment.id] : [])), changedLines));
 					}
 				} else if (missing.length > 0) {
 					// A view still drawing after its text arrived: outdated once it has settled.
-					settle = window.setTimeout(() => setOutdated(queueKey, missing.map(({ comment }) => comment.id)), OUTDATED_SETTLE_MS);
+					settle = window.setTimeout(() => setOutdated(queueKey, withLines(missing.map(({ comment }) => comment.id), changedLines)), OUTDATED_SETTLE_MS);
 				}
 			}
 			if (Highlight && registry) {
@@ -394,7 +412,7 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 			resize?.disconnect();
 			highlights().registry?.delete(HIGHLIGHT_NAME);
 		};
-	}, [comments, containerRef, queueKey, setOutdated]);
+	}, [checkedLines, comments, containerRef, queueKey, setOutdated]);
 	useEffect(() => () => setOutdated(queueKey, []), [queueKey, setOutdated]);
 	const container = containerRef.current;
 	const shownIndex = shownId ? comments.findIndex((comment) => comment.id === shownId) : -1;
@@ -445,7 +463,8 @@ export function UnplacedNoteBox({ comment, queue }: { comment: PendingArtifactCo
 	useDismissShown(boxRef, true);
 	const { available: zoomable } = useArtifactZoomState(useArtifactZoomController());
 	// Above the bar at the foot of the file: the zoom controls, and the threads' controls any thread brings.
-	const footer = queue.threads.length > 0;
+	// The bar also shows for threads only kept here on a published file.
+	const footer = queue.threads.length + (queue.published?.keptHere ?? 0) > 0;
 	return (
 		<div className={cn("pointer-events-none absolute inset-x-0 top-4 z-10 flex items-end justify-center px-3", zoomable || footer ? "bottom-14" : "bottom-4")} data-artifact-comment-ui="">
 			{/* As wide as chat's box, or the view where a narrow panel holds less; no taller than the view. */}

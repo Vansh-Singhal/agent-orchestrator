@@ -35,6 +35,7 @@ describe("useArtifactCommentQueue on a published file", () => {
 	afterEach(() => {
 		useArtifactCommentsStore.setState({ pending: {}, sending: [] });
 		link.list.mockReset();
+		link.create.mockReset();
 		link.markSent.mockReset();
 	});
 
@@ -63,6 +64,60 @@ describe("useArtifactCommentQueue on a published file", () => {
 		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
 		await waitFor(() => expect(result.current.threads).toHaveLength(3));
 		expect(result.current.canSend).toBe(false);
+	});
+
+	it("puts a comment with no text on the link as a comment on its place", async () => {
+		link.list.mockResolvedValue(linkSnapshot(false));
+		link.create.mockImplementation(async (_slug: string, request: { anchor: unknown; body: string; clientId: string }) => ({
+			...linkThread("t9", "Me", request.body), anchor: request.anchor, comments: [{ ...linkThread("t9", "Me", request.body).comments[0]!, clientId: request.clientId }],
+		}));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => result.current.addAt({ kind: "selection", quote: "Ship on Friday" }, "  "));
+		await waitFor(() => expect(link.create).toHaveBeenCalledOnce());
+		expect(link.create.mock.calls[0]![1]).toMatchObject({ body: "(comment on this point)", anchor: { quote: "Ship on Friday" } });
+		expect(artifact()?.threads ?? []).toEqual([]);
+	});
+
+	it("keeps a thread the link did not take on this computer, and still sends it when asked", async () => {
+		link.list.mockResolvedValue(linkSnapshot(true));
+		link.create.mockRejectedValue(new Error("offline"));
+		const sendMessage = vi.fn().mockResolvedValue(undefined);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage, sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => result.current.addAt({ kind: "file" }, "Add a summary", "send"));
+		await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+		expect(sendMessage.mock.calls[0]![0]).toContain("Add a summary");
+		expect(artifact()?.threads.map((thread) => thread.comments[0]?.body)).toEqual(["Add a summary"]);
+		expect(result.current.published?.keptHere).toBe(1);
+		// Kept here, it was never on the link: nothing there is marked sent.
+		expect(link.markSent).not.toHaveBeenCalled();
+		expect(useUiStore.getState().globalToast?.title).toBe("1 thread couldn't go on the published page. It stays on this computer.");
+	});
+
+	it("brings a link thread's note in the chat box up to date with replies, and drops it once the thread is deleted", async () => {
+		const first = linkSnapshot(true);
+		link.list.mockResolvedValue(first);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => useArtifactCommentsStore.getState().addSharedThreadToChat(key, result.current.owner, result.current.threads[0]!));
+		expect(artifact()?.comments.map((note) => note.feedback)).toEqual([expect.not.stringContaining("Ship it")]);
+
+		const replied = structuredClone(first);
+		replied.etag = "\"r1-v1-all\"";
+		replied.snapshot.revision = 1;
+		replied.snapshot.threads[0]!.comments.push({ ...replied.snapshot.threads[0]!.comments[0]!, id: "c-t1-2", clientId: "k-t1-2", author: { id: "ana", name: "Ana" }, body: "Ship it" });
+		link.list.mockResolvedValue(replied);
+		await act(async () => { await result.current.published?.moveHere(); });
+		await waitFor(() => expect(artifact()?.comments.map((note) => note.feedback)).toEqual([expect.stringContaining("Ana: Ship it")]));
+
+		const deleted = structuredClone(replied);
+		deleted.etag = "\"r2-v1-all\"";
+		deleted.snapshot.revision = 2;
+		deleted.snapshot.threads.shift();
+		link.list.mockResolvedValue(deleted);
+		await act(async () => { await result.current.published?.moveHere(); });
+		await waitFor(() => expect(artifact()?.comments ?? []).toEqual([]));
 	});
 });
 

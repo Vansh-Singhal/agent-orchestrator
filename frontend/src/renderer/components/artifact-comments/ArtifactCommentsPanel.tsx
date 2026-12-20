@@ -53,13 +53,13 @@ const AVATAR_COLORS = [
 	"bg-fuchsia-500",
 ] as const;
 
-export function artifactCommentAvatarColor(seed: string): string {
+function artifactCommentAvatarColor(seed: string): string {
 	let hash = 0;
 	for (let index = 0; index < seed.length; index++) hash = (hash * 31 + seed.charCodeAt(index)) | 0;
 	return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
-export function useAuthorName() {
+function useAuthorName() {
 	const { t } = useTranslation();
 	const label = useArtifactCommentAuthorLabel();
 	// Your own comment shows as You until it has your display name (an instant copy has none).
@@ -67,7 +67,7 @@ export function useAuthorName() {
 		comment.author?.id === viewer.userId && !comment.author.name.trim() ? t("artifactComments.you") : label(comment.author);
 }
 
-export function Avatar({ author, name, self = false }: { author: ArtifactCommentAuthor | null; name: string; self?: boolean }) {
+function Avatar({ author, name, self = false }: { author: ArtifactCommentAuthor | null; name: string; self?: boolean }) {
 	const { session } = useCloudSession();
 	const [broken, setBroken] = useState(false);
 	// Your own comments carry your account's picture, or your initials; signed out, a person.
@@ -116,8 +116,6 @@ function repliesOf(thread: ArtifactCommentThread): number {
 	return Math.max(0, visibleComments(thread).length - 1);
 }
 
-/** A new comment being written on one element. Kept by the panel, so a refresh or a failed post never loses it. */
-export type NewCommentDraft = { text: string; failed: boolean; sending: boolean; clientId: string };
 
 
 /**

@@ -322,6 +322,8 @@ type ArtifactCommentsState = {
 	addThreadToChat: (key: string, threadId: string, commentId?: string, held?: ReadonlySet<string>) => void;
 	/** The same for a thread on the file's published link, which is not kept here. */
 	addSharedThreadToChat: (key: string, owner: ArtifactCommentsOwner, thread: LocalArtifactThread, commentId?: string, held?: ReadonlySet<string>) => void;
+	/** Keeps the chat box's notes of the published link's threads in step with them, as each read of the link brings them. */
+	syncSharedNotes: (key: string, threads: readonly LocalArtifactThread[]) => void;
 	/** Drops every comment on a session's artifacts, as when the session is deleted. */
 	pruneSession: (sessionId: string, hostId?: string) => void;
 	/** Drops a deleted file's comments; with `pathShared`, notes kept only by its path may be another's and stay. */
@@ -373,8 +375,13 @@ function changeThreads(state: ArtifactCommentsState, key: string, change: (threa
 function threadToChat(state: ArtifactCommentsState, key: string, artifact: PendingArtifact, thread: LocalArtifactThread, commentId: string | undefined, held: ReadonlySet<string> | undefined, shared = false): Partial<ArtifactCommentsState> | ArtifactCommentsState {
 	const threadId = thread.id;
 	if (commentId && !thread.comments.some((comment) => comment.id === commentId)) return state;
-	// Already in the chat box, the comment or its whole thread.
-	if (artifact.comments.some((comment) => comment.threadId === threadId && (!comment.commentId || comment.commentId === commentId) && !state.sending.includes(comment.id))) return state;
+	// Already in the chat box, the comment or its whole thread: a link thread's note takes the thread's current text.
+	const existing = artifact.comments.find((comment) => comment.threadId === threadId && (!comment.commentId || comment.commentId === commentId) && !state.sending.includes(comment.id));
+	if (existing) {
+		const feedback = threadNoteText(thread, existing.commentId);
+		if (!shared || feedback === existing.feedback) return state;
+		return { pending: withComments(state.pending, key, artifact, artifact.comments.map((comment) => (comment.id === existing.id ? { ...comment, feedback } : comment))) };
+	}
 	const note: PendingArtifactComment = {
 		id: crypto.randomUUID(), place: thread.place, feedback: threadNoteText(thread, commentId), createdAt: new Date().toISOString(), threadId,
 		...(commentId ? { commentId } : {}), ...(thread.stamp ? { stamp: thread.stamp } : {}), ...(shared ? { shared: true as const } : {}),
@@ -596,6 +603,26 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 		return artifact && thread ? threadToChat(state, key, artifact, thread, commentId, held) : state;
 	}),
 	addSharedThreadToChat: (key, owner, thread, commentId, held) => set((state) => threadToChat(state, key, state.pending[key] ?? { ...owner, comments: [] }, thread, commentId, held, true)),
+	syncSharedNotes: (key, threads) => set((state) => {
+		const artifact = state.pending[key];
+		if (!artifact?.comments.some((note) => note.shared)) return state;
+		const byId = new Map(threads.map((thread) => [thread.id, thread]));
+		let changed = false;
+		const comments = artifact.comments.flatMap((note) => {
+			if (!note.shared || !note.threadId || state.sending.includes(note.id)) return [note];
+			const thread = byId.get(note.threadId);
+			// Its thread, or the comment it carries, was deleted on the link.
+			if (!thread || (note.commentId && !thread.comments.some((item) => item.id === note.commentId))) {
+				changed = true;
+				return [];
+			}
+			const feedback = threadNoteText(thread, note.commentId);
+			if (feedback === note.feedback) return [note];
+			changed = true;
+			return [{ ...note, feedback }];
+		});
+		return changed ? { pending: withComments(state.pending, key, artifact, comments) } : state;
+	}),
 	pruneSession: (sessionId, hostId) => set((state) => pruned(state, (entry) => entry.sessionId === sessionId && entry.hostId === artifactCommentsHost(hostId))),
 	pruneArtifact: (sessionId, path, hostId, artifactId, pathShared = false) => set((state) => pruned(state, (entry) => entry.sessionId === sessionId && entry.hostId === artifactCommentsHost(hostId)
 		// A tracked list is the file's anywhere; a path one, only if no other file was renamed from that path.

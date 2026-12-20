@@ -38,6 +38,7 @@ import { artifactCommentsKey, useArtifactCommentsStore } from "../stores/artifac
 import { useUiStore } from "../stores/ui-store";
 import { artifactCommentsKind } from "./artifact-comments/ArtifactComments";
 import { carryLocalThreads, useCarryingThreads } from "./artifact-comments/carry-local-threads";
+import { artifactCommentsQueryKey } from "./artifact-comments/useArtifactComments";
 import { useCloudCp } from "../hooks/useCloudCp";
 import { Switch } from "./ui/switch";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -682,7 +683,7 @@ function SharePanel({
 	const openThreads = useArtifactCommentsStore((state) => (pageTakesThreads ? state.pending[threadsKey]?.threads?.filter((thread) => !thread.resolvedAt).length : undefined) ?? 0);
 	const [keepThreads, setKeepThreads] = useState(true);
 	const movingThreads = useCarryingThreads(threadsKey);
-	const { client: cloudClient } = useCloudCp();
+	const { client: cloudClient, baseUrl: cloudBaseUrl, userId: cloudUserId } = useCloudCp();
 	const [staged, setStaged] = useState<string[]>([]);
 	// Adding past what one publish can share the link with: said under the field.
 	const [stagedOver, setStagedOver] = useState(false);
@@ -967,6 +968,8 @@ function SharePanel({
 	// Puts the file's open threads on its link, and says which did not make it, whole or in part.
 	const keepCommentThreads = async (linkId: string) => {
 		const { failed, partial } = await carryLocalThreads(cloudClient, linkId, threadsKey, t("artifactComments.local.pointComment")).catch(() => ({ failed: openThreads, partial: 0 }));
+		// The file shows its link's threads: read them again, with the ones just moved.
+		void queryClient.invalidateQueries({ queryKey: artifactCommentsQueryKey(cloudBaseUrl, cloudUserId, linkId) });
 		const [title, detail] = [
 			...(failed > partial ? [t("artifacts.share.keepThreadsFailed", { count: failed - partial })] : []),
 			...(partial > 0 ? [t("artifacts.share.keepThreadsPartly", { count: partial })] : []),

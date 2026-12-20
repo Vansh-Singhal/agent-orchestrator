@@ -31,6 +31,15 @@ describe("published threads", () => {
 		});
 	});
 
+	it("puts a comment on a page's source line on the whole page, quoting the line in the comment", async () => {
+		for (const path of ["page.html", "plan.md"]) {
+			expect(await publishedThreadFor({ kind: "line", line: 12, code: "<div class=\"hero\">" }, path, "Too tall")).toEqual({
+				anchor: { path: "body", tag: "body", textHash: "e3b0c44298fc1c14", excerpt: "" },
+				body: "> <div class=\"hero\">\n\nToo tall",
+			});
+		}
+	});
+
 	it("finds an older thread with no quote by its excerpt, and an element with neither by what it is", () => {
 		const base = { path: "body>main:1>p:2", tag: "p", textHash: "000000000000000a" };
 		expect(publishedPlace({ ...base, excerpt: "Ship on Friday." })).toEqual({ kind: "selection", quote: "Ship on Friday." });

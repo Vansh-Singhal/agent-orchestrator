@@ -19,6 +19,8 @@ import { PICKED_ELEMENT_PREFIX } from "./comment-place-label";
 
 /** The whole published page: a thread on text names it in its quote, not by an element of the page. */
 const WHOLE_PAGE = { path: "body", tag: "body", textHash: ARTIFACT_COMMENT_EMPTY_TEXT_HASH } as const;
+const isTable = (path: string) => /\.(csv|tsv)$/i.test(path);
+
 /** A text file's published page draws each line as a span of one code block. */
 const TEXT_LINE_PATH = "body>main:1>pre:1>code:1>span:";
 
@@ -50,8 +52,10 @@ export async function publishedAnchor(place: ArtifactCommentPlace, path: string)
 		case "described": return wholeFileAnchor(path, artifactAnchorExcerpt(place.where));
 		case "file": return wholeFileAnchor(path);
 		case "line": {
-			// A table's page draws rows, not lines: the line's text says where.
-			if (artifactCommentsKind(path) !== "text" || /\.(csv|tsv)$/i.test(path)) return place.code ? textAnchor(path, place.code) : wholeFileAnchor(path);
+			// A table's page draws rows, not lines: the row's text says where.
+			if (isTable(path)) return place.code ? quoteAnchor(place.code) : wholeFileAnchor(path);
+			// A page's or picture's source line is not on its published page: it goes on the whole of it.
+			if (artifactCommentsKind(path) !== "text") return wholeFileAnchor(path);
 			const code = place.code ?? "";
 			return {
 				path: `${TEXT_LINE_PATH}${place.line}`, tag: "span", textHash: await artifactAnchorTextHash(code), excerpt: artifactAnchorExcerpt(code),
@@ -83,13 +87,15 @@ function withQuote(quote: string, comment: string): string {
 
 /**
  * A new thread on the published link: where it goes and its first comment.
- * A picture's or video's page shows comments only on the picture or a moment, so a
- * comment on its source goes on the whole of it, quoting the source in its comment.
+ * A picture's or video's page shows comments only on the picture or a moment,
+ * and a page's source lines are not on the page, so a comment on source goes on
+ * the whole file, quoting the source in its comment.
  */
 export async function publishedThreadFor(place: ArtifactCommentPlace, path: string, body: string): Promise<{ anchor: ArtifactCommentAnchor; body: string }> {
 	const anchor = await publishedAnchor(place, path);
 	const kind = artifactCommentsKind(path);
-	const quoted = kind === "image" || kind === "video" ? sourceText(place)?.trim() : undefined;
+	const source = kind === "image" || kind === "video" || (place.kind === "line" && (kind === "markdown" || kind === "html"));
+	const quoted = source ? sourceText(place)?.trim() : undefined;
 	return { anchor, body: quoted ? withQuote(quoted, body) : body };
 }
 

@@ -81,6 +81,12 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 	const threads = publishedSlug ? linkThreads : localThreads;
 	const linkThreadsRef = useRef(linkThreads);
 	linkThreadsRef.current = linkThreads;
+	// Line threads started on an earlier published version: their line may hold other text now.
+	const checkedLines = useMemo(() => new Set((snapshot?.threads ?? []).filter((thread) => thread.version !== snapshot?.version && thread.anchor.kind === "lines").map((thread) => thread.id)), [snapshot]);
+	// The chat box's notes of link threads follow each read of the link.
+	useEffect(() => {
+		if (snapshot) useArtifactCommentsStore.getState().syncSharedNotes(key, linkThreads);
+	}, [key, linkThreads, snapshot]);
 	// Only a published file's owner sends its threads, everyone's, to the agent.
 	const canSend = sessionTakesMessages && (!publishedSlug || Boolean(snapshot?.you.isOwner));
 	const comments = useMemo(() => threads.filter((thread) => !thread.resolvedAt).map((thread): PendingArtifactComment => ({
@@ -100,7 +106,10 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 	/** "tooLong" when a thread is too long for a message; "waiting" when an earlier message carries one. `made`: threads just started, not listed yet. */
 	const send = useCallback(async (threadIds?: readonly string[], made: readonly LocalArtifactThread[] = []) => {
 		const store = useArtifactCommentsStore.getState();
-		const all = publishedSlug ? [...linkThreadsRef.current.filter((thread) => !made.some((item) => item.id === thread.id)), ...made] : store.pending[key]?.threads ?? [];
+		// On a published file, a thread the link did not take is still kept here, and goes, when named, as one of this file's own.
+		const kept = store.pending[key]?.threads ?? [];
+		const localIds = new Set(kept.map((thread) => thread.id));
+		const all = publishedSlug ? [...linkThreadsRef.current.filter((thread) => !made.some((item) => item.id === thread.id)), ...made, ...(threadIds ? kept : [])] : kept;
 		const open = all.filter((thread) => !thread.resolvedAt && !isPendingId(thread.id) && (!threadIds || threadIds.includes(thread.id)));
 		// A thread a chat message carries now, or holds for its retry, is not added again: it would reach the agent twice.
 		const held = heldArtifactNoteIds(sessionId, hostId);
@@ -109,7 +118,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		const unsent = threadIds ? idle : idle.filter((thread) => deliveredThreads.get(thread.id) !== threadNoteText(thread));
 		// With every thread delivered, sending again means all of them.
 		for (const thread of unsent.length > 0 || going.size > 0 ? unsent : idle) {
-			if (publishedSlug) store.addSharedThreadToChat(key, owner, thread, undefined, held);
+			if (publishedSlug && !localIds.has(thread.id)) store.addSharedThreadToChat(key, owner, thread, undefined, held);
 			else store.addThreadToChat(key, thread.id, undefined, held);
 		}
 		// Only the open threads' notes: one put in the chat box before its thread was resolved stays there.
@@ -120,7 +129,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 				const threadId = notes.get(id)!.threadId!;
 				if (!threadIds) deliveredThreads.set(threadId, notes.get(id)!.feedback);
 				// Everyone on the link sees it went to the agent.
-				if (publishedSlug) void markSent(threadId).catch(() => undefined);
+				if (publishedSlug && !localIds.has(threadId)) void markSent(threadId).catch(() => undefined);
 			}
 		});
 		const finished = outcome.left === 0 && outcome.held === 0;
@@ -139,13 +148,17 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		const { showGlobalToast } = useUiStore.getState();
 		let made: LocalArtifactThread | null;
 		try {
-			const start = await publishedThreadFor(place, path, body);
+			// The link takes no empty comment: a place alone says so, as Move to page does.
+			const start = await publishedThreadFor(place, path, body || t("artifactComments.local.pointComment"));
 			made = publishedThreadAsLocal(await createThread(start.anchor, start.body, await versionClientId(id, version), version));
 		} catch {
 			const store = useArtifactCommentsStore.getState();
 			store.addThread(key, owner, { id, place, body, ...(stamp ? { stamp } : {}) });
-			if (then === "chat" && sessionTakesMessages) store.addThreadToChat(key, id);
 			showGlobalToast(t("artifacts.share.keepThreadsFailed", { count: 1 }), undefined, "error");
+			if (!canSend) return;
+			if (then === "chat") store.addThreadToChat(key, id);
+			// Kept here, it still goes to the agent as asked.
+			if (then === "send") void send([id]).catch(() => undefined);
 			return;
 		}
 		if (!made || !canSend) return;
@@ -178,7 +191,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 	}, [addOnLink, canSend, key, owner, publishedSlug, send, stamp, t]);
 	const add = useCallback((target: FileAnnotationTarget, feedback: string, then: ArtifactCommentThen = "note") => addAt(artifactCommentPlace(target), feedback, then), [addAt]);
 
-	const { client, edit, remove, reply, setStatus } = link;
+	const { client, edit, refetch, remove, reply, setStatus } = link;
 	const keptHere = publishedSlug ? localThreads.filter((thread) => !thread.resolvedAt).length : 0;
 	const emptyText = t("artifactComments.local.pointComment");
 	const published = useMemo<PublishedThreads | null>(() => (publishedSlug ? {
@@ -186,15 +199,19 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		actions: { edit, markSent, remove, reply, setStatus },
 		viewer: snapshot?.you ?? { userId: "", isOwner: false },
 		keptHere,
-		moveHere: () => carryLocalThreads(client, publishedSlug, key, emptyText),
-	} : null), [client, edit, emptyText, keptHere, key, markSent, publishedSlug, remove, reply, setStatus, snapshot]);
+		// The moved threads show once the link is read again.
+		moveHere: () => carryLocalThreads(client, publishedSlug, key, emptyText).finally(() => void refetch()),
+	} : null), [client, edit, emptyText, keptHere, key, markSent, publishedSlug, refetch, remove, reply, setStatus, snapshot]);
 	/** Resolves or reopens a thread, here or on the link. */
 	const setResolved = useCallback((threadId: string, resolved: boolean) => {
-		if (publishedSlug) void setStatus(threadId, resolved ? "resolved" : "open").catch(() => undefined);
-		else useArtifactCommentsStore.getState().setThreadResolved(key, threadId, resolved);
-	}, [key, publishedSlug, setStatus]);
+		if (!publishedSlug) {
+			useArtifactCommentsStore.getState().setThreadResolved(key, threadId, resolved);
+			return;
+		}
+		void setStatus(threadId, resolved ? "resolved" : "open").catch(() => useUiStore.getState().showGlobalToast(t("artifactComments.actionFailed"), undefined, "error"));
+	}, [key, publishedSlug, setStatus, t]);
 
-	return { key, owner, comments, threads, add, addAt, canSend, send, published, setResolved };
+	return { key, owner, comments, threads, add, addAt, canSend, checkedLines, send, published, setResolved };
 }
 
 export type ArtifactCommentQueue = ReturnType<typeof useArtifactCommentQueue>;

@@ -12,7 +12,7 @@ import {
 } from "../../../shared/artifact-comments";
 
 /** How often an open panel asks whether anything changed. */
-export const ARTIFACT_COMMENTS_POLL_MS = ARTIFACT_COMMENTS_POLL_INTERVAL_MS;
+const ARTIFACT_COMMENTS_POLL_MS = ARTIFACT_COMMENTS_POLL_INTERVAL_MS;
 
 type Cached = { snapshot: ArtifactCommentsSnapshot; etag: string | null };
 
@@ -63,7 +63,7 @@ function replaceThread(snapshot: ArtifactCommentsSnapshot, next: ArtifactComment
 }
 
 /** Whether an error means the link is gone or no longer opens for this person. */
-export function isLostAccess(error: unknown): boolean {
+function isLostAccess(error: unknown): boolean {
 	return error instanceof CloudCpError && error.status === 404;
 }
 
@@ -173,9 +173,6 @@ export function useArtifactComments(slug: string | null, { panelOpen = false, en
 		client,
 		snapshot,
 		openCount,
-		isLoading: query.isPending && query.fetchStatus !== "idle",
-		error: query.error,
-		lostAccess: isLostAccess(query.error),
 		refetch: query.refetch,
 		...actions,
 	};
