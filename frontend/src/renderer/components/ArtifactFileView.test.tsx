@@ -560,6 +560,29 @@ describe("ArtifactFileView", () => {
 		expect(notesOn("sess-1", "plan.md")).toBeUndefined();
 	});
 
+	it("shows an archived session's published file's threads from its link, and opens no new comment", async () => {
+		fetchMock.mockResolvedValue(new Response("# Plan\n\nCache the session list.", { status: 200 }));
+		const thread = {
+			id: "t1", version: 1, status: "open", anchor: { path: "body", tag: "body", textHash: "e3b0c44298fc1c14", excerpt: "" }, createdAt: "2026-12-21T00:00:00Z", updatedAt: "2026-12-21T00:00:00Z", resolvedBy: null, resolvedAt: null, sentToAgentAt: null, sentToAgentCount: 0,
+			comments: [{ id: "c1", threadId: "t1", clientId: "k1", author: { id: "u-2", name: "Sam" }, body: "Add a summary", createdAt: "2026-12-21T00:00:00Z", editedAt: null, deleted: false }],
+		};
+		linkComments.list.mockResolvedValue({ notModified: false, etag: "\"r0-v1-all\"", snapshot: { version: 1, currentVersion: 1, revision: 0, you: { userId: "u-1", isOwner: true }, threads: [thread] } });
+		vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 200, 120, 16));
+
+		renderWithQuery(<ArtifactFileView artifactName="plan.md" noFeedback path="plan.md" publishedSlug="plan-link" rawUrl={RAW_URL} readOnly sessionId="sess-1" />);
+		expect(await screen.findByTestId("local-threads-footer")).toBeInTheDocument();
+		const paragraph = await screen.findByText("Cache the session list.");
+		const range = document.createRange();
+		range.selectNodeContents(paragraph);
+		window.getSelection()?.removeAllRanges();
+		window.getSelection()?.addRange(range);
+		fireEvent.pointerUp(paragraph);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(screen.queryByRole("textbox", { name: /Feedback for plan\.md/ })).not.toBeInTheDocument();
+		// An archived session takes no messages.
+		expect(screen.getByRole("button", { name: "Send 1 in chat" })).toBeDisabled();
+	});
+
 	it("keeps added comments on the file, oldest first, with no bar on the file and nothing sent", async () => {
 		fetchMock.mockResolvedValue(new Response("# Plan\n\nCache the session list.\n\nShip on Friday.", { status: 200 }));
 		vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 200, 120, 16));

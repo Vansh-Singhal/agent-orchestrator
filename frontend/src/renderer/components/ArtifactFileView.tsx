@@ -107,8 +107,9 @@ export function ArtifactFileView({
 }) {
 	const boxes = useFileAnnotation(sessionId, { hostId, source: artifactName, sendMessage });
 	// The file's comments are threads on it (on its link once published), sent to the agent from here.
-	const local = !noFeedback && !commentsElsewhere;
-	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name: artifactName, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
+	// An archived session's published file still shows its link's threads, to read, reply and resolve.
+	const local = (!noFeedback || Boolean(publishedSlug)) && !commentsElsewhere;
+	const queue = useArtifactCommentQueue({ artifact, canSend: canSend && !noFeedback, hostId, name: artifactName, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
 	const annotation = useQueuedArtifactAnnotation(boxes, queue, local);
 	// The threads bar shows for the link's threads, and for threads only kept here on a published file.
 	const hasThreads = local && queue.threads.length + (queue.published?.keptHere ?? 0) > 0;

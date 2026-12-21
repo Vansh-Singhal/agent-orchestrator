@@ -322,8 +322,11 @@ type ArtifactCommentsState = {
 	addThreadToChat: (key: string, threadId: string, commentId?: string, held?: ReadonlySet<string>) => void;
 	/** The same for a thread on the file's published link, which is not kept here. */
 	addSharedThreadToChat: (key: string, owner: ArtifactCommentsOwner, thread: LocalArtifactThread, commentId?: string, held?: ReadonlySet<string>) => void;
-	/** Keeps the chat box's notes of the published link's threads in step with them, as each read of the link brings them. */
-	syncSharedNotes: (key: string, threads: readonly LocalArtifactThread[]) => void;
+	/**
+	 * Keeps the chat box's notes of the published link's threads in step with them, as each read of the link brings them.
+	 * `complete`: the read has every version's threads, so a note whose thread is missing was deleted.
+	 */
+	syncSharedNotes: (key: string, threads: readonly LocalArtifactThread[], complete: boolean) => void;
 	/** Drops every comment on a session's artifacts, as when the session is deleted. */
 	pruneSession: (sessionId: string, hostId?: string) => void;
 	/** Drops a deleted file's comments; with `pathShared`, notes kept only by its path may be another's and stay. */
@@ -348,10 +351,18 @@ export function threadNoteText(thread: LocalArtifactThread, commentId?: string):
 /** Threads a Send N that did not finish got to the agent, with the text it has: the next one skips them. */
 export const deliveredThreads = new Map<string, string>();
 
+/** A published file's threads, as its link was last read: its Send N sends these, not the ones kept here. */
+const linkThreadsByKey = new Map<string, readonly LocalArtifactThread[]>();
+
+/** The file is not published (any more): its Send N is of the threads kept here again. */
+export function forgetLinkThreads(key: string): void {
+	linkThreadsByKey.delete(key);
+}
+
 /** Counts notes sent any way toward their file's unfinished Send N, which ends once every open thread went. */
 function countDelivered(pending: Record<string, PendingArtifact>, ids: readonly string[]): void {
-	for (const { comments, threads = [] } of Object.values(pending)) {
-		const open = threads.filter((thread) => !thread.resolvedAt);
+	for (const [key, { comments, threads = [] }] of Object.entries(pending)) {
+		const open = (linkThreadsByKey.get(key) ?? threads).filter((thread) => !thread.resolvedAt);
 		const sent = comments.filter((note) => note.threadId && ids.includes(note.id));
 		if (sent.length === 0 || !open.some((thread) => deliveredThreads.has(thread.id))) continue;
 		for (const thread of open) {
@@ -603,7 +614,8 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 		return artifact && thread ? threadToChat(state, key, artifact, thread, commentId, held) : state;
 	}),
 	addSharedThreadToChat: (key, owner, thread, commentId, held) => set((state) => threadToChat(state, key, state.pending[key] ?? { ...owner, comments: [] }, thread, commentId, held, true)),
-	syncSharedNotes: (key, threads) => set((state) => {
+	syncSharedNotes: (key, threads, complete) => set((state) => {
+		linkThreadsByKey.set(key, threads);
 		const artifact = state.pending[key];
 		if (!artifact?.comments.some((note) => note.shared)) return state;
 		const byId = new Map(threads.map((thread) => [thread.id, thread]));
@@ -611,6 +623,8 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 		const comments = artifact.comments.flatMap((note) => {
 			if (!note.shared || !note.threadId || state.sending.includes(note.id)) return [note];
 			const thread = byId.get(note.threadId);
+			// Not read: a control plane from before every version's threads lists only the current one's.
+			if (!thread && !complete) return [note];
 			// Its thread, or the comment it carries, was deleted on the link.
 			if (!thread || (note.commentId && !thread.comments.some((item) => item.id === note.commentId))) {
 				changed = true;

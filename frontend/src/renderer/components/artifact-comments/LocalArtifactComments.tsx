@@ -322,8 +322,10 @@ export function LocalArtifactCommentMarks({ containerRef, queue }: { containerRe
 			const changedLines = container.querySelector("diffs-container") ? checked.flatMap(({ comment }) => {
 				if (comment.place.kind !== "line" || !comment.place.code) return [];
 				const row = codeLineRow(container, comment.place.line);
+				// A line not drawn now keeps what was known of it.
+				if (!row) return (useArtifactCommentsStore.getState().outdated[queueKey] ?? []).includes(comment.id) ? [comment.id] : [];
 				const code = comment.place.code.replace(/\s+/g, "");
-				return row && !(row.textContent ?? "").replace(/\s+/g, "").includes(code) ? [comment.id] : [];
+				return !(row.textContent ?? "").replace(/\s+/g, "").includes(code) ? [comment.id] : [];
 			}) : null;
 			// The page's text is read once for every comment.
 			const index = quoted.length > 0 ? quoteIndex(container) : undefined;

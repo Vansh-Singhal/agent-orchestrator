@@ -117,6 +117,65 @@ describe("useArtifactCommentQueue on a published file", () => {
 		await waitFor(() => expect(useUiStore.getState().globalToast?.title).toBe("Couldn't save the change."));
 	});
 
+	it("still sends what is kept here while the link cannot be read", async () => {
+		link.list.mockRejectedValue(new Error("offline"));
+		link.create.mockRejectedValue(new Error("offline"));
+		const sendMessage = vi.fn().mockResolvedValue(undefined);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage, sessionId: "sess-q" }));
+		expect(result.current.canSend).toBe(true);
+		act(() => result.current.addAt({ kind: "selection", quote: "Ship on Friday" }, "Which Friday?", "send"));
+		// The link is read once more, and retried, before the thread stays here.
+		await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), { timeout: 8000 });
+		expect(sendMessage.mock.calls[0]![0]).toContain("Which Friday?");
+	});
+
+	it("opens a chat note's thread that is only kept here in the thread list, not as a card the file does not have", async () => {
+		link.list.mockResolvedValue(linkSnapshot(true));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		let id = "";
+		act(() => { id = useArtifactCommentsStore.getState().addThread(key, result.current.owner, { place: { kind: "file" }, body: "Kept" }); });
+		act(() => useArtifactCommentsStore.getState().setShown({ key, id }));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().listed).toEqual({ key, id }));
+		expect(useArtifactCommentsStore.getState().shown).toBeNull();
+	});
+
+	it("keeps a link thread's chat note when a control plane from before every version's threads leaves it out", async () => {
+		const old = linkSnapshot(true);
+		old.etag = "\"r0-v1\"";
+		link.list.mockResolvedValue(old);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => useArtifactCommentsStore.getState().addSharedThreadToChat(key, result.current.owner, result.current.threads[0]!));
+		const later = structuredClone(old);
+		later.etag = "\"r1-v2\"";
+		later.snapshot.revision = 1;
+		later.snapshot.threads.shift();
+		link.list.mockResolvedValue(later);
+		await act(async () => { await result.current.published?.moveHere(); });
+		await waitFor(() => expect(result.current.threads).toHaveLength(2));
+		expect(artifact()?.comments).toHaveLength(1);
+	});
+
+	it("sends every link thread again once the rest of a failed Send N went from the chat box", async () => {
+		const long = linkSnapshot(true);
+		long.snapshot.threads = ["a", "b", "c"].map((letter) => linkThread(letter, "Sam", letter.repeat(30_000)));
+		link.list.mockResolvedValue(long);
+		link.markSent.mockResolvedValue(undefined);
+		const sendMessage = vi.fn<(message: string) => Promise<void>>().mockResolvedValue(undefined);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage, sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		sendMessage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+		await act(async () => { await expect(result.current.send()).rejects.toThrow("offline"); });
+		const left = artifact()!.comments.map((note) => note.id);
+		act(() => useArtifactCommentsStore.getState().settle(left));
+		sendMessage.mockClear();
+		await act(async () => { expect(await result.current.send()).toBe("sent"); });
+		const all = sendMessage.mock.calls.map(([text]) => text).join();
+		expect(all).toContain("aaa");
+		expect(all).toContain("ccc");
+	});
+
 	it("keeps a thread the link did not take on this computer, and still sends it when asked", async () => {
 		link.list.mockResolvedValue(linkSnapshot(true));
 		link.create.mockRejectedValue(new Error("offline"));
