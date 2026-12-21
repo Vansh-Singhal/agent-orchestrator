@@ -130,6 +130,28 @@ describe("ShareArtifactButton on a cloud session's file", () => {
 		}
 	});
 
+	it("keeps the threads on this computer when the link has no page the file's views can name", async () => {
+		const key = artifactCommentsKey(cloudFile.sessionId, cloudFile.path);
+		useArtifactCommentsStore.getState().addThread(key, { sessionId: cloudFile.sessionId, path: cloudFile.path, name: "report.html" }, { place: { kind: "file" }, body: "Tighten it" });
+		mocks.carry.mockClear();
+		try {
+			const pageless = { ...share, viewerUrl: undefined };
+			const { inspectSpy, listSpy, publishSpy } = stub(inspection, links);
+			publishSpy.mockImplementation(async () => {
+				inspectSpy.mockResolvedValue({ ...inspection, shareId: SHARE_ID, publishedFingerprint: "fp-1" });
+				listSpy.mockResolvedValue({ ...links, used: 2, shares: [pageless] });
+				return { status: "published", replaced: false, share: pageless };
+			});
+			const popover = await openPopover(cloudFile);
+			expect(await within(popover).findByText("Published")).toBeTruthy();
+			expect(within(popover).queryByTestId("share-move-threads")).toBeNull();
+			expect(mocks.carry).not.toHaveBeenCalled();
+			expect(useArtifactCommentsStore.getState().pending[key]?.threads).toHaveLength(1);
+		} finally {
+			useArtifactCommentsStore.setState({ pending: {}, sending: [] });
+		}
+	});
+
 	it.each(["docs/plan.pdf", "docs/flow.mmd"])("keeps %s's threads on this computer: its page shows none", async (path) => {
 		const file = { ...localFile, path };
 		const key = artifactCommentsKey(file.sessionId, path);

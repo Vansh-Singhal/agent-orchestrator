@@ -37,6 +37,7 @@ import { cn } from "../lib/utils";
 import { artifactCommentsKey, useArtifactCommentsStore } from "../stores/artifact-comments-store";
 import { useUiStore } from "../stores/ui-store";
 import { artifactCommentsKind } from "./artifact-comments/ArtifactComments";
+import { sharedArtifactLinkId } from "../../../../packages/shared/artifacts/shared-artifact-link";
 import { carryLocalThreads, useCarryingThreads } from "./artifact-comments/carry-local-threads";
 import { heldArtifactNoteIds } from "./chat/ArtifactNotesCards";
 import { artifactCommentsQueryKey } from "./artifact-comments/useArtifactComments";
@@ -681,6 +682,8 @@ function SharePanel({
 	const threadsKey = artifactCommentsKey(file.sessionId, file.path, file.hostId, file.artifactId);
 	// A published page that shows no comments (a PDF's) is offered none: they would be lost from sight.
 	const pageTakesThreads = artifactCommentsKind(file.path) !== null;
+	// The file's views find a link's threads by its page: threads moved to a link they cannot name would vanish from them.
+	const viewsReadThreads = (share: Pick<CloudShareLink, "slug" | "viewerUrl">) => Boolean(share.viewerUrl) && sharedArtifactLinkId(share.viewerUrl!) === share.slug;
 	const openThreads = useArtifactCommentsStore((state) => (pageTakesThreads ? state.pending[threadsKey]?.threads?.filter((thread) => !thread.resolvedAt).length : undefined) ?? 0);
 	const [keepThreads, setKeepThreads] = useState(true);
 	const movingThreads = useCarryingThreads(threadsKey);
@@ -957,7 +960,7 @@ function SharePanel({
 			void captureRendererEvent(...publishResultEvent(result, Boolean(share)));
 			settle(result, links, share);
 			if (result.status === "published" && subjects) void addSubjects(result.share.id, subjects, "artifacts.share.people.teamsFailed");
-			if (result.status === "published" && !share && keepThreads && pageTakesThreads) void keepCommentThreads(result.share.slug);
+			if (result.status === "published" && !share && keepThreads && pageTakesThreads && viewsReadThreads(result.share)) void keepCommentThreads(result.share.slug);
 		} catch (error) {
 			void captureRendererEvent("ao.artifacts.publish_failed", { is_republish: Boolean(share), reason: "other" });
 			setPhase({ kind: "error", message: errorMessage(error) });
@@ -1369,7 +1372,7 @@ function SharePanel({
 						{phase.narrowed && access === "restricted" ? note(t("artifacts.share.access.narrowed")) : null}
 					</div>
 					{/* Open threads still on this computer, kept back or not moved. */}
-					{openThreads > 0 ? (
+					{openThreads > 0 && viewsReadThreads(share) ? (
 						<div className="mt-3 flex items-center gap-3 text-sm text-foreground" data-testid="share-move-threads">
 							<span className="flex min-w-0 flex-1 flex-col">
 								<span className="font-medium">{t("artifacts.share.keepThreads")}</span>
