@@ -77,7 +77,7 @@ type Service struct {
 	notify                 func(context.Context, ports.NotificationIntent) error
 	resolveNotification    func(context.Context, ports.NotificationResolution) error
 	repliesNotify          func(context.Context) bool
-	orchestratorReply      func(context.Context, domain.SessionRecord) (string, bool, bool)
+	v2Orchestrator         func(context.Context, domain.SessionRecord) bool
 	turnsDispatched        func(domain.SessionID, []string)
 	onCodexCapacityChanged func(domain.SessionID, string, ports.CodexCapacityObservation)
 	telemetry              chatTelemetry
@@ -129,7 +129,7 @@ type Service struct {
 	wakeMu             sync.Mutex
 	waking             map[domain.SessionID]int
 	wakeRuns           map[domain.SessionID]*wakeRun
-	backgroundWakes    map[domain.SessionID]bool
+	backgroundWakes    map[domain.SessionID]*backgroundWake
 	autoResumeMu       sync.Mutex
 	autoResumeRetryAt  map[string]time.Time
 	autoResumeInFlight map[string]bool
@@ -183,6 +183,8 @@ type Service struct {
 	mcpOriginsMu       sync.Mutex
 	mcpOriginsGen      uint64
 	mcpOriginsCache    map[mcpOriginsKey]mcpOriginsEntry
+	aoMCPMu            sync.Mutex
+	aoMCP              func(sessionID, computerUseTarget string) (ports.ChatMCPServerConfig, bool)
 }
 
 // MCPServerOrigins resolves configured remote MCP server origins by server name.
@@ -380,9 +382,9 @@ type Options struct {
 	// RepliesNotify reports whether a finished reply may notify: the app's
 	// Notifications revamp preview is on. Nil, or false, sends none.
 	RepliesNotify func(context.Context) bool
-	// OrchestratorReply gives a V2 orchestrator's name and whether its questions
-	// are muted; ok is false for any other session.
-	OrchestratorReply func(ctx context.Context, rec domain.SessionRecord) (name string, muted, ok bool)
+	// V2Orchestrator reports whether a session is a V2 orchestrator, whose
+	// replies never notify.
+	V2Orchestrator func(ctx context.Context, rec domain.SessionRecord) bool
 	// TurnsDispatched is told the client message ids of the messages a session
 	// just handed to its agent, for delivery latency telemetry. It must not
 	// block. Nil skips it.
@@ -434,7 +436,7 @@ func New(opts Options) *Service {
 		notify:                 opts.Notify,
 		resolveNotification:    opts.ResolveNotification,
 		repliesNotify:          opts.RepliesNotify,
-		orchestratorReply:      opts.OrchestratorReply,
+		v2Orchestrator:         opts.V2Orchestrator,
 		turnsDispatched:        opts.TurnsDispatched,
 		onCodexCapacityChanged: opts.OnCodexCapacityChanged,
 		onModelChanged:         opts.OnModelChanged,
@@ -458,7 +460,7 @@ func New(opts Options) *Service {
 		probed:                 make(map[domain.AgentHarness]ports.ChatCapabilities),
 		waking:                 make(map[domain.SessionID]int),
 		wakeRuns:               make(map[domain.SessionID]*wakeRun),
-		backgroundWakes:        make(map[domain.SessionID]bool),
+		backgroundWakes:        make(map[domain.SessionID]*backgroundWake),
 		promptSuggestionSlots:  make(chan struct{}, 2),
 	}
 	svc.sides = newSideManager(svc, newMemorySideStore(), opts.AppRunID)
@@ -635,18 +637,28 @@ func cloneStartConfig(cfg StartConfig) StartConfig {
 	cloned.AdditionalDirectories = append([]string(nil), cfg.AdditionalDirectories...)
 	cloned.MCPServers = make([]ports.ChatMCPServerConfig, len(cfg.MCPServers))
 	for index, server := range cfg.MCPServers {
-		server.Args = append([]string(nil), server.Args...)
-		server.Env = make(map[string]string, len(cfg.MCPServers[index].Env))
-		for key, value := range cfg.MCPServers[index].Env {
-			server.Env[key] = value
-		}
-		server.Headers = make(map[string]string, len(cfg.MCPServers[index].Headers))
-		for key, value := range cfg.MCPServers[index].Headers {
-			server.Headers[key] = value
-		}
-		cloned.MCPServers[index] = server
+		cloned.MCPServers[index] = cloneMCPServerConfig(server)
 	}
 	return cloned
+}
+
+func cloneMCPServerConfig(server ports.ChatMCPServerConfig) ports.ChatMCPServerConfig {
+	server.Args = append([]string(nil), server.Args...)
+	env := make(map[string]string, len(server.Env))
+	for key, value := range server.Env {
+		env[key] = value
+	}
+	server.Env = env
+	headers := make(map[string]string, len(server.Headers))
+	for key, value := range server.Headers {
+		headers[key] = value
+	}
+	server.Headers = headers
+	if server.Relay != nil {
+		relay := cloneMCPServerConfig(*server.Relay)
+		server.Relay = &relay
+	}
+	return server
 }
 
 // strandedActivitySettler is implemented by stores that can settle running rows
@@ -1055,6 +1067,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	queuedBeforeFirstController := false
 	preserveUndispatchedQueue := false
 	waking := s.isWaking(cfg.SessionID)
+	if s.stoppedForLaunchChange(cfg.SessionID) {
+		waking = true
+	}
 	// A session whose move to a new harness release failed kept its queued
 	// messages for this start, the way a wake does (see versionSwitchFailed).
 	if sessionFound && sessionRecord.StaleBinary != nil && sessionRecord.StaleBinary.SwitchFailedAt != nil {
@@ -1505,6 +1520,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	// A live host kept the options it was launched with.
 	controller.nativeSuggestions = nativeSuggestions && !liveReconnect
 	if owner.Kind != domain.ConversationOwnerReview {
+		controller.canRefreshEndpoint = s.canRefreshEndpoint
+		controller.endpointRefresh = s.requestEndpointRefresh
 		s.watchBackgroundTasks(controller)
 		controller.artifactDir = s.sessionArtifactDir(ctx, cfg.SessionID)
 		controller.workspaceDir = cfg.WorkspacePath
@@ -1750,6 +1767,9 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if owner.Kind == domain.ConversationOwnerSession {
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
+		if liveReconnect && !controller.busy() && controller.needsEndpointRefresh() {
+			controller.tryTriggerEndpointRefresh()
+		}
 	}
 
 	// Drop the registry entry when the provider stream ends, so a later command
