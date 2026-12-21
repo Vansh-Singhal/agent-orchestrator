@@ -148,6 +148,93 @@ describe("comment mode on a cloud page (pagecomments.Script)", () => {
 		expect(highlights.has("ao-comment-pending")).toBe(false);
 	});
 
+	describe("pins", () => {
+		type Sent = { method: string; params: { id?: string; path?: string; rect?: object | null } };
+		const sent = (cloud: ReturnType<typeof bootCloudPage>, method: string) => cloud.postMessage.mock.calls.map(([message]) => message as Sent).filter((message) => message.method === method);
+		const pins = (cloud: ReturnType<typeof bootCloudPage>) => [...cloud.page.querySelectorAll<HTMLElement>("button[data-ao-comment-ui]")];
+		const redraw = (cloud: ReturnType<typeof bootCloudPage>) => cloud.windowEvents.get("resize")?.({});
+		const boxed = (cloud: ReturnType<typeof bootCloudPage>, tag: string, text: string, top: number) => {
+			const element = cloud.page.createElement(tag);
+			element.textContent = text;
+			element.getBoundingClientRect = () => new DOMRect(10, top, 200, 20);
+			element.scrollIntoView = vi.fn();
+			return element;
+		};
+		/** A range is where its element is. */
+		const rangesFollowElements = (cloud: ReturnType<typeof bootCloudPage>) => {
+			(cloud.page.defaultView as unknown as { Range: typeof Range }).Range.prototype.getBoundingClientRect = function (this: Range) {
+				return (this.startContainer.nodeType === 1 ? this.startContainer as Element : this.startContainer.parentElement!).getBoundingClientRect();
+			};
+		};
+
+		it("pins a picked element with no text by the path the pick reports, a canvas's fallback text included", () => {
+			const cloud = bootCloudPage();
+			cloud.page.body.innerHTML = "<main><canvas></canvas><p>Orders</p><canvas>Your browser has no canvas</canvas></main>";
+			const chart = cloud.page.querySelectorAll("canvas")[1]!;
+			chart.getBoundingClientRect = () => new DOMRect(10, 340, 300, 150);
+			chart.scrollIntoView = vi.fn();
+			cloud.context({ comments: { on: true, picking: true, marks: [] } });
+			cloud.click(chart);
+			const path = "body>main:1>canvas:2";
+			expect(sent(cloud, "ao/commentPick")[0]?.params).toMatchObject({ text: "", tag: "canvas", path });
+			cloud.context({ comments: { on: true, picking: false, marks: [{ id: "c1", n: 1, path }], reveal: "c1" } });
+			expect(pins(cloud).map((pin) => [pin.textContent, pin.style.top])).toEqual([["1", "340px"]]);
+			expect(sent(cloud, "ao/commentRect").at(-1)?.params).toEqual({ id: "c1", rect: { x: 10, y: 340, w: 300, h: 150 } });
+			cloud.context({ comments: { on: true, picking: false, marks: [{ id: "c2", n: 1, path: "body>main:1>canvas:3" }], reveal: "c2" } });
+			expect(pins(cloud)).toHaveLength(0);
+			expect(sent(cloud, "ao/commentRect").at(-1)?.params).toEqual({ id: "c2", rect: null });
+		});
+
+		it("keeps a pin where its text was while the text is changed, not on the same words elsewhere", () => {
+			const cloud = bootCloudPage();
+			rangesFollowElements(cloud);
+			const heading = boxed(cloud, "h1", "Six out right now", 40);
+			const log = boxed(cloud, "p", "Quiet", 600);
+			cloud.page.body.append(heading, log);
+			cloud.context({ comments: { on: true, picking: false, marks: [{ id: "c1", n: 1, quote: "Six out right now" }], reveal: "c1" } });
+			const tops = () => pins(cloud).map((pin) => pin.style.top);
+			expect(tops()).toEqual(["40px"]);
+			heading.textContent = "Five out right now";
+			log.textContent = "Six out right now";
+			redraw(cloud);
+			expect(tops()).toEqual(["40px"]);
+			expect(sent(cloud, "ao/commentRect").at(-1)?.params.rect).toEqual({ x: 10, y: 40, w: 200, h: 20 });
+			heading.remove();
+			log.textContent = "Quiet";
+			redraw(cloud);
+			expect(tops()).toEqual(["40px"]);
+			cloud.page.body.prepend(boxed(cloud, "h1", "Six out right now", 90));
+			redraw(cloud);
+			expect(tops()).toEqual(["90px"]);
+		});
+
+		it("pins a comment on the element it was picked on, though its text changed before it was saved", () => {
+			const cloud = bootCloudPage();
+			rangesFollowElements(cloud);
+			const heading = boxed(cloud, "h1", "Six out right now", 40);
+			cloud.page.body.append(heading);
+			cloud.context({ comments: { on: true, picking: true, marks: [] } });
+			cloud.click(heading);
+			heading.textContent = "Five out right now";
+			cloud.context({ comments: { on: true, picking: false, marks: [{ id: "c1", n: 1, quote: "Six out right now" }] } });
+			expect(pins(cloud).map((pin) => pin.style.top)).toEqual(["40px"]);
+		});
+
+		it("draws the open comment's pin apart from the rest", () => {
+			const cloud = bootCloudPage();
+			cloud.page.body.innerHTML = "<p>Orders</p><p>Refunds</p>";
+			const marks = [{ id: "c1", n: 1, quote: "Orders" }, { id: "c2", n: 2, quote: "Refunds" }];
+			const colors = { rest: { background: "rgb(1, 1, 1)", color: "rgb(2, 2, 2)" }, open: { background: "rgb(3, 3, 3)", color: "rgb(4, 4, 4)" } };
+			const drawn = () => pins(cloud).map((pin) => [pin.getAttribute("aria-expanded"), pin.style.background]);
+			cloud.rangeBox(new DOMRect(10, 20, 200, 20));
+			for (const paragraph of cloud.page.querySelectorAll("p")) paragraph.scrollIntoView = vi.fn();
+			cloud.context({ comments: { on: true, picking: false, pins: colors, marks, reveal: "c2" } });
+			expect(drawn()).toEqual([["false", "rgb(1, 1, 1)"], ["true", "rgb(3, 3, 3)"]]);
+			cloud.context({ comments: { on: true, picking: false, pins: colors, marks, reveal: null } });
+			expect(drawn()).toEqual([["false", "rgb(1, 1, 1)"], ["false", "rgb(1, 1, 1)"]]);
+		});
+	});
+
 	it("scrolls a reveal into view once its text appears, and not again for the same reveal", () => {
 		const cloud = bootCloudPage();
 		cloud.rangeBox(new DOMRect(10, 900, 200, 20));

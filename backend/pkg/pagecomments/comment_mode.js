@@ -3,7 +3,7 @@
 // and the control plane adds it, through standalone.js, to a cloud session's
 // HTML file framed in the desktop app. The host turns it on and off with the
 // MCP Apps message ui/notifications/host-context-changed, params.comments
-// ({ on, picking, pending, accent, tint, marks, reveal }); LocalArtifactPageComments.tsx
+// ({ on, picking, pending, accent, tint, pins, marks, reveal }); LocalArtifactPageComments.tsx
 // in the desktop app is the host. It never contains a closing script tag: it
 // is served inline.
 //
@@ -22,6 +22,7 @@ function createCommentMode(notify, zoomOf) {
     // lets it go. Escape is reported (ao/commentEscape) while the host has
     // comments on, as the page has focus.
     var commentOn = false, picking = false, accent = "#3b82f6", tint = "rgba(59,130,246,0.14)";
+    var pinColors = null, places = new Map();
     var marks = [], revealId = null, markLayer = null, pickBox = null, hovered = null, picked = null, commentStyle = null;
     var picks = new Map(), pendingRange = null, pendingQuote = null, selectionScheduled = false, pressAt = null, pressing = false, dragged = false;
     // A new reveal scrolls its text into view once, when that text is first found: it may render after the reveal.
@@ -74,6 +75,32 @@ function createCommentMode(notify, zoomOf) {
     }
     function inRootless(r) {
       return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+    function fromRoot(b) {
+      var root = document.documentElement.getBoundingClientRect();
+      return { x: root.left + b.left * zoomOf(), y: root.top + b.top * zoomOf(), w: b.width * zoomOf(), h: b.height * zoomOf() };
+    }
+    function pathOf(el) {
+      var steps = [];
+      for (; el && el !== document.body; el = el.parentElement) {
+        var position = 1;
+        for (var other = el.previousElementSibling; other; other = other.previousElementSibling) {
+          if (other.localName === el.localName) position++;
+        }
+        steps.unshift(el.localName + ":" + position);
+      }
+      return el ? ["body"].concat(steps).join(">") : "";
+    }
+    function elementAt(path) {
+      var steps = path.split(">");
+      var el = steps[0] === "body" ? document.body : null;
+      for (var i = 1; el && i < steps.length; i++) {
+        var step = steps[i].split(":"), position = Number(step[1]);
+        var child = el.firstElementChild;
+        while (child && (child.localName !== step[0] || --position > 0)) child = child.nextElementSibling;
+        el = child;
+      }
+      return el;
     }
     function showPickBox(el) {
       hovered = el;
@@ -202,10 +229,7 @@ function createCommentMode(notify, zoomOf) {
     function applyPending(quote) {
       pendingQuote = quote;
       var target = quote === null ? undefined : picks.get(quote);
-      if (target && stale(target)) {
-        picks.delete(quote);
-        target = undefined;
-      }
+      if (target && stale(target)) target = undefined;
       if (quote !== null && !target && (target = findQuote(quote))) remember(quote, target);
       var was = picked;
       if (target && !target.nodeType) {
@@ -261,17 +285,53 @@ function createCommentMode(notify, zoomOf) {
       return { text: text, at: at };
     }
     // The first range whose text reads as quote, ignoring whitespace.
-    function findQuote(quote, index) {
-      var wanted = String(quote || "").replace(/\s+/g, "");
-      if (!wanted || !document.body) return null;
-      index = index || textIndex();
-      var text = index.text, at = index.at;
-      var start = text.indexOf(wanted);
-      if (start < 0) return null;
+    function findQuote(quote) {
+      var index = textIndex(), wanted = withoutSpace(quote);
+      var start = wanted ? index.text.indexOf(wanted) : -1;
+      return start < 0 ? null : rangeAt(index, start, wanted.length);
+    }
+    function withoutSpace(text) {
+      return String(text || "").replace(/\s+/g, "");
+    }
+    function rangeAt(index, start, length) {
+      var first = index.at[start], last = index.at[start + length - 1];
       var range = document.createRange();
-      range.setStart(at[start][0], at[start][1]);
-      range.setEnd(at[start + wanted.length - 1][0], at[start + wanted.length - 1][1] + 1);
+      range.setStart(first[0], first[1]);
+      range.setEnd(last[0], last[1] + 1);
       return range;
+    }
+    // Once found, a quote is followed only in its own element, or by its turn among equal matches when that element is redrawn.
+    function findPlaced(place, quote, index) {
+      var wanted = withoutSpace(quote), starts = [];
+      if (!wanted) return null;
+      for (var start = index.text.indexOf(wanted); start >= 0; start = index.text.indexOf(wanted, start + wanted.length)) starts.push(start);
+      var turn = 0;
+      if (place.element && place.element.isConnected) turn = starts.findIndex(function (at) { return place.element.contains(index.at[at][0]); });
+      else if (place.matches) turn = starts.length === place.matches ? place.turn : -1;
+      if (!(turn in starts)) return null;
+      var range = rangeAt(index, starts[turn], wanted.length);
+      place.element = elementOf(range.startContainer);
+      place.turn = turn;
+      place.matches = starts.length;
+      return range;
+    }
+    // Where a mark is now, or was last while its text or element is gone; null until first found.
+    function placeOf(mark, index) {
+      var key = mark.path || mark.quote, place = places.get(mark.id);
+      if (!place || place.key !== key) {
+        var pick = picks.get(key);
+        place = { key: key, element: pick ? elementOf(pick.nodeType ? pick : pick.startContainer) : null, turn: 0, matches: 0, box: null };
+        places.set(mark.id, place);
+      }
+      var range = mark.path ? null : findPlaced(place, mark.quote, index);
+      if (mark.path && !(place.element && place.element.isConnected)) place.element = elementAt(mark.path);
+      var live = range || (place.element && place.element.isConnected ? place.element : null);
+      var rect = live && live.getBoundingClientRect();
+      if (rect && (rect.width || rect.height || !place.box)) {
+        place.box = inRoot(rect);
+        return { range: range, element: place.element, box: place.box, rect: boxOf(rect) };
+      }
+      return place.box && { range: range, element: null, box: place.box, rect: fromRoot(place.box) };
     }
     var marksScheduled = false;
     function scheduleMarks() {
@@ -303,19 +363,22 @@ function createCommentMode(notify, zoomOf) {
       var ranges = [], revealed = null;
       var index = marks.length ? textIndex() : null;
       marks.forEach(function (mark) {
-        var range = findQuote(mark.quote, index);
-        if (!range) return;
-        ranges.push(range);
-        if (mark.id === revealId) revealed = range;
-        var r = inRoot(range.getBoundingClientRect());
+        var place = placeOf(mark, index);
+        if (!place) return;
+        if (place.range) ranges.push(place.range);
+        var open = mark.id === revealId;
+        if (open) revealed = place;
         var right = inRoot({ left: document.documentElement.clientWidth - 28, top: 0, width: 0, height: 0 }).left;
         var pin = document.createElement("button");
         pin.type = "button";
         pin.setAttribute("data-ao-comment-ui", "");
         pin.textContent = String(mark.n);
+        pin.setAttribute("aria-expanded", String(open));
+        var look = pinColors ? (open ? pinColors.open : pinColors.rest) : { color: "#fff", background: accent };
         pin.style.cssText = "position:absolute;width:20px;height:20px;border-radius:10px 10px 10px 3px;border:0;padding:0;" +
-          "font:600 10px/20px system-ui,sans-serif;text-align:center;cursor:pointer;color:#fff;background:" + accent +
-          ";left:" + right + "px;top:" + r.top + "px";
+          "font:600 10px/20px system-ui,sans-serif;text-align:center;cursor:pointer;color:" + look.color + ";background:" + look.background +
+          ";box-shadow:" + (open ? "0 0 0 2px " + look.color + ",0 0 0 4px " + look.background + ";z-index:1" : "0 0 0 1px color-mix(in srgb," + look.color + " 40%,transparent)") +
+          ";left:" + right + "px;top:" + place.box.top + "px";
         pin.addEventListener("click", function (e) {
           e.preventDefault();
           e.stopPropagation();
@@ -328,12 +391,11 @@ function createCommentMode(notify, zoomOf) {
         if (ranges.length) highlights.set("ao-comment", new window.Highlight(...ranges));
         else highlights.delete("ao-comment");
       }
-      if (revealed && scrollPending) {
+      if (revealed && revealed.element && scrollPending) {
         scrollPending = false;
-        var target = revealed.startContainer.parentElement;
-        if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
+        revealed.element.scrollIntoView({ block: "center", behavior: "smooth" });
       }
-      if (revealId) notify("ao/commentRect", { id: revealId, rect: revealed ? boxOf(revealed.getBoundingClientRect()) : null });
+      if (revealId) notify("ao/commentRect", { id: revealId, rect: revealed ? revealed.rect : null });
     }
     function applyComments(c) {
       commentOn = c.on === true;
@@ -354,9 +416,13 @@ function createCommentMode(notify, zoomOf) {
       }
       if (typeof c.accent === "string") accent = c.accent;
       if (typeof c.tint === "string") tint = c.tint;
+      if (c.pins && c.pins.rest && c.pins.open) pinColors = c.pins;
       marks = commentOn && Array.isArray(c.marks) ? c.marks.filter(function (m) {
-        return m && typeof m.id === "string" && typeof m.quote === "string" && typeof m.n === "number";
+        return m && typeof m.id === "string" && (typeof m.quote === "string" || typeof m.path === "string") && typeof m.n === "number";
       }) : [];
+      places.forEach(function (_, id) {
+        if (!marks.some(function (m) { return m.id === id; })) places.delete(id);
+      });
       var nextReveal = commentOn && typeof c.reveal === "string" ? c.reveal : null;
       if (!nextReveal) scrollPending = false;
       else if (nextReveal !== revealId) scrollPending = true;
@@ -460,12 +526,15 @@ function createCommentMode(notify, zoomOf) {
       if (!el) return;
       clearPending();
       picked = el;
-      // Its text as the page holds it, so findQuote finds it again for the pin; an element
-      // with no text (an image, a chart) sends its name instead, and is told by that.
-      var text = pageTextOf(el).replace(/\s+/g, " ").trim().slice(0, 600).trim();
+      // Its text as the page holds it, so findPlaced finds it again for the pin; an element
+      // with no text (an image, a chart) sends its name and path instead, and is found by its path.
+      // A canvas's text is its fallback, which the page does not show.
+      var text = el.localName === "canvas" ? "" : pageTextOf(el).replace(/\s+/g, " ").trim().slice(0, 600).trim();
       var name = text ? "" : (el.getAttribute("alt") || el.getAttribute("aria-label") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim();
-      if (text) remember(text, el);
-      notify("ao/commentPick", { text: text, name: name.slice(0, 200), tag: el.localName, rect: boxOf(el.getBoundingClientRect()) });
+      var pick = { text: text, name: name.slice(0, 200), tag: el.localName, rect: boxOf(el.getBoundingClientRect()) };
+      if (!text) pick.path = pathOf(el);
+      remember(text || pick.path, el);
+      notify("ao/commentPick", pick);
     }, true);
     document.addEventListener("keydown", function (e) {
       if (commentOn && e.key === "Escape") notify("ao/commentEscape", {});

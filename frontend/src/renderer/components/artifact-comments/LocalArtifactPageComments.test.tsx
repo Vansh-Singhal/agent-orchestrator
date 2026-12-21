@@ -94,6 +94,50 @@ describe("LocalArtifactPageComments", () => {
 		expect(useArtifactCommentsStore.getState().pickingFor).toBeNull();
 	});
 
+	it("saves where a picked element with no text is, and has the page pin it there", async () => {
+		const annotation = annotationModel();
+		const place = { kind: "described" as const, where: "the picked canvas", path: "body>main:1>canvas:1" };
+		const comment: PendingArtifactComment = { id: "c1", createdAt: "2026-11-29T00:00:00Z", place, feedback: "Label the axis." };
+		const thread = { id: "c1", place, createdAt: comment.createdAt, comments: [{ id: "first", body: comment.feedback, createdAt: comment.createdAt }] };
+		render(<Harness annotation={annotation} queue={{ ...queueWith([comment]), threads: [thread] } as unknown as ArtifactCommentQueue} />);
+		const post = vi.spyOn(document.querySelector("iframe")!.contentWindow!, "postMessage");
+		act(() => useArtifactCommentsStore.getState().setPicking(key));
+		expect(post).toHaveBeenCalledWith(expect.objectContaining({ params: { comments: expect.objectContaining({ marks: [{ id: "c1", n: 1, path: place.path }] }) } }), "*");
+		const pick = { text: "", name: "", tag: "canvas", rect: { x: 10, y: 20, w: 200, h: 120 } };
+		fromPage("ao/commentPick", { ...pick, path: place.path });
+		expect(annotation.begin).toHaveBeenLastCalledWith({ path: "page.html", side: "file", surface: "focused", element: place.where, elementPath: place.path });
+		fromPage("ao/commentPick", { ...pick, path: "body>main:1>canvas" });
+		expect(annotation.begin).toHaveBeenLastCalledWith({ path: "page.html", side: "file", surface: "focused", element: place.where });
+
+		act(() => useArtifactCommentsStore.getState().setShown({ key, id: "c1" }));
+		fromPage("ao/commentRect", { id: "c1", rect: null });
+		expect(within(await screen.findByTestId("local-thread-card")).getByText("Label the axis.")).toBeInTheDocument();
+	});
+
+	it("hides an open thread's card while its text is scrolled out of the page, keeping a typed reply", async () => {
+		const comment: PendingArtifactComment = { id: "away", createdAt: "2026-11-29T00:00:00Z", place: { kind: "selection", quote: "What happened" }, feedback: "Rename to Impact." };
+		const thread = { id: "away", place: comment.place, createdAt: comment.createdAt, comments: [{ id: "first", body: "Rename to Impact.", createdAt: comment.createdAt }] };
+		useArtifactCommentsStore.setState({ pending: { [key]: { sessionId: "sess-page", path: "page.html", name: "page.html", comments: [], threads: [thread] } } });
+		render(<Harness annotation={annotationModel()} queue={{ ...queueWith([comment]), threads: [thread] } as unknown as ArtifactCommentQueue} />);
+		document.querySelector("iframe")!.getBoundingClientRect = () => new DOMRect(0, 100, 600, 400);
+		fromPage("ao/commentMark", { id: "away" });
+		const at = (y: number) => fromPage("ao/commentRect", { id: "away", rect: { x: 10, y, w: 200, h: 24 } });
+		at(200);
+		const card = await screen.findByTestId("local-thread-card");
+		const before = card.parentElement!.style.top;
+		await userEvent.type(within(card).getByRole("textbox"), "Or Outcome");
+		at(120);
+		expect(card.parentElement!.style.top).not.toBe(before);
+		expect(card).toBeVisible();
+		for (const y of [-24, 400]) {
+			at(y);
+			expect(card).not.toBeVisible();
+			at(-10);
+			expect(card).toBeVisible();
+		}
+		expect(within(card).getByRole("textbox")).toHaveValue("Or Outcome");
+	});
+
 	it("closes one layer per press when the page reports the press before main does", () => {
 		render(<Harness annotation={annotationModel()} queue={queueWith([])} />);
 		act(() => useArtifactCommentsStore.getState().setPicking(key));

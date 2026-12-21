@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { ARTIFACT_COMMENT_MAX_PATH_LENGTH, ARTIFACT_COMMENT_PATH_PATTERN } from "../../../shared/artifact-comments";
 import type { ArtifactCommentQueue } from "../../hooks/useArtifactCommentQueue";
 import { heldByEscapeSurface, SAME_ESCAPE_MS } from "../../lib/artifact-escape";
 import { useArtifactCommentsStore } from "../../stores/artifact-comments-store";
 import { FileAnnotationComposer, fileAnnotationKey, isPickedTarget, type FileAnnotationModel } from "../WorkspaceDiffView";
 import { ShownLocalNote, UnplacedNoteBox, useDismissShown } from "./LocalArtifactComments";
 import { describeElementBy } from "../ArtifactSelectionAsk";
-import { noteBridgeTheme } from "./useCommentBridge";
+import { noteBridgeTheme, notePinColors } from "./useCommentBridge";
 import { placeBeside, useArtifactOverlay } from "./artifact-overlay";
 
 type FrameBox = { x: number; y: number; w: number; h: number };
+
+/** What the page pins: text it holds, or an element with none, by its path. */
+type PageMark = { id: string; n: number } & ({ quote: string } | { path: string });
 
 const GAP = 6;
 
@@ -17,6 +21,10 @@ function isBox(value: unknown): value is FrameBox {
 	if (!value || typeof value !== "object") return false;
 	const box = value as Record<string, unknown>;
 	return ["x", "y", "w", "h"].every((key) => typeof box[key] === "number" && Number.isFinite(box[key]));
+}
+
+function isElementPath(value: unknown): value is string {
+	return typeof value === "string" && value.length <= ARTIFACT_COMMENT_MAX_PATH_LENGTH && ARTIFACT_COMMENT_PATH_PATTERN.test(value);
 }
 
 /** A message from the page's comment mode (backend/pkg/pagecomments: in the render bootstrap, or served into a Cloud page) about comments, or null. The page may forge any of them. */
@@ -49,8 +57,8 @@ export function frameScale(frame: HTMLIFrameElement, at: DOMRect): number {
 	return Number.isFinite(scale) && scale > 0 ? scale : 1;
 }
 
-/** Places `popover` beside a box in the frame: under it, or above it without room. */
-function usePlaceBeside(popoverRef: RefObject<HTMLElement | null>, frame: HTMLIFrameElement | null, box: FrameBox | null) {
+/** Places `popover` beside a box in the frame: under it, or above it without room. `hideOutside` hides it, draft kept, while the box is scrolled out of the frame. */
+function usePlaceBeside(popoverRef: RefObject<HTMLElement | null>, frame: HTMLIFrameElement | null, box: FrameBox | null, hideOutside = false) {
 	const overlay = useArtifactOverlay();
 	useLayoutEffect(() => {
 		const popover = popoverRef.current;
@@ -64,6 +72,9 @@ function usePlaceBeside(popoverRef: RefObject<HTMLElement | null>, frame: HTMLIF
 			popover.style.top = `${placed.top}px`;
 			popover.style.left = `${placed.left}px`;
 			popover.style.maxHeight = `${placed.maxHeight}px`;
+			const laidOut = at.width > 0 && at.height > 0;
+			const outside = anchor.bottom <= at.top || anchor.top >= at.bottom || anchor.left >= at.right || anchor.left + box.w * scale <= at.left;
+			popover.style.visibility = hideOutside && laidOut && outside ? "hidden" : "";
 		};
 		place();
 		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
@@ -73,7 +84,7 @@ function usePlaceBeside(popoverRef: RefObject<HTMLElement | null>, frame: HTMLIF
 			observer?.disconnect();
 			window.removeEventListener("resize", place);
 		};
-	}, [box, frame, overlay, popoverRef]);
+	}, [box, frame, hideOutside, overlay, popoverRef]);
 }
 
 /**
@@ -97,7 +108,7 @@ export function LocalArtifactPageComments({ annotation, path, queue, wrapperRef 
 	const shownId = useArtifactCommentsStore((state) => (state.shown?.key === key ? state.shown.id : null));
 	const setShown = useArtifactCommentsStore((state) => state.setShown);
 	const setPicking = useArtifactCommentsStore((state) => state.setPicking);
-	const [theme] = useState(() => noteBridgeTheme());
+	const [theme] = useState(() => ({ ...noteBridgeTheme(), pins: notePinColors() }));
 	// Where each picked element is in the frame, by its comment box's key: every open box keeps its place.
 	const [pickedBoxes, setPickedBoxes] = useState<Record<string, FrameBox>>({});
 	// The box last picked, shown over the other open boxes.
@@ -117,13 +128,17 @@ export function LocalArtifactPageComments({ annotation, path, queue, wrapperRef 
 	}, [openKeys]);
 
 	const marks = useMemo(
-		() => comments.flatMap((comment, index) => (comment.place.kind === "selection" ? [{ id: comment.id, n: index + 1, quote: comment.place.quote }] : [])),
+		() => comments.flatMap((comment, index): PageMark[] => {
+			const { id, place } = comment;
+			if (place.kind === "selection") return [{ id, n: index + 1, quote: place.quote }];
+			return place.kind === "described" && place.path ? [{ id, n: index + 1, path: place.path }] : [];
+		}),
 		[comments],
 	);
 	const shownIndex = shownId ? comments.findIndex((comment) => comment.id === shownId) : -1;
 	const reveal = shownIndex >= 0 ? shownId : null;
 	const pending = target?.quote ?? null;
-	const context = useMemo(() => ({ on: true, picking, pending, accent: theme.accent, tint: theme.tint, marks, reveal }), [marks, pending, picking, reveal, theme]);
+	const context = useMemo(() => ({ on: true, picking, pending, ...theme, marks, reveal }), [marks, pending, picking, reveal, theme]);
 	const contextRef = useRef(context);
 	contextRef.current = context;
 
@@ -194,11 +209,11 @@ export function LocalArtifactPageComments({ annotation, path, queue, wrapperRef 
 			if (method === "ao/commentPick") {
 				const text = typeof params.text === "string" ? params.text.trim() : "";
 				if (!isBox(params.rect) || useArtifactCommentsStore.getState().pickingFor !== key) return;
-				// An element with no text (an image, a chart) is told by what it is, not found again by its text.
+				// An element with no text (an image, a chart) is told by what it is, and found again by its path.
 				const element = text ? undefined : describeElementBy(typeof params.tag === "string" ? params.tag : "", typeof params.name === "string" ? params.name : "");
 				const next = text
 					? { path, side: "file" as const, surface: "focused" as const, quote: text }
-					: { path, side: "file" as const, surface: "focused" as const, element };
+					: { path, side: "file" as const, surface: "focused" as const, element, ...(isElementPath(params.path) ? { elementPath: params.path } : {}) };
 				const nextKey = fileAnnotationKey(next);
 				// A new pick replaces another box left empty.
 				for (const open of model.targets) if (isPickedTarget(open) && open.path === path && fileAnnotationKey(open) !== nextKey && !model.draftFor(open).trim()) model.cancel(open);
@@ -234,7 +249,7 @@ export function LocalArtifactPageComments({ annotation, path, queue, wrapperRef 
 	const cardRef = useRef<HTMLDivElement>(null);
 	const overlay = useArtifactOverlay();
 	usePlaceBeside(composerRef, frame, target ? pickedBox : null);
-	usePlaceBeside(cardRef, frame, shownBox);
+	usePlaceBeside(cardRef, frame, shownBox, true);
 	const shown = shownIndex >= 0 ? comments[shownIndex]! : null;
 	useDismissShown(cardRef, Boolean(shown && shownBox));
 
@@ -267,7 +282,7 @@ export function LocalArtifactPageComments({ annotation, path, queue, wrapperRef 
 					overlay.container,
 				)
 				: null}
-			{shown && shownLost && shown.place.kind === "selection" ? <UnplacedNoteBox comment={shown} key={shown.id} queue={queue} /> : null}
+			{shown && shownLost && marks.some((mark) => mark.id === shown.id) ? <UnplacedNoteBox comment={shown} key={shown.id} queue={queue} /> : null}
 		</>
 	);
 }
