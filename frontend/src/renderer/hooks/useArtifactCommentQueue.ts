@@ -100,12 +100,12 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 			lastShown.current = shownId;
 			return;
 		}
-		if (!snapshot) return;
+		// A thread kept here has no card on a published file: the list shows it, beside Move to page. It needs no read of the link.
+		const kept = localThreads.some((item) => item.id === shownId);
+		if (!snapshot && !kept) return;
 		const asked = shownId !== lastShown.current;
 		lastShown.current = shownId;
-		// A thread kept here has no card on a published file: the list shows it, beside Move to page.
 		const thread = linkThreads.find((item) => item.id === shownId);
-		const kept = localThreads.some((item) => item.id === shownId);
 		if (thread && !thread.resolvedAt) return;
 		const store = useArtifactCommentsStore.getState();
 		store.setShown(null);

@@ -52,8 +52,9 @@ export function ArtifactPageFeedback({
 	const { t } = useTranslation();
 	const boxes = useFileAnnotation(sessionId, { hostId, source: name, sendMessage });
 	// The page's comments, on its elements or the whole file, are threads on it (on its link once published).
-	const local = !noFeedback;
-	const queue = useArtifactCommentQueue({ artifact, canSend, hostId, name, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
+	// An archived session's published page still shows its link's threads, to read, reply and resolve.
+	const local = !noFeedback || Boolean(publishedSlug);
+	const queue = useArtifactCommentQueue({ artifact, canSend: canSend && !noFeedback, hostId, name, onSent, path, publishedSlug: local ? publishedSlug : null, sendMessage, sessionId });
 	const annotation = useQueuedArtifactAnnotation(boxes, queue, local);
 	const pageRef = useRef<HTMLDivElement>(null);
 	// Comment mode ends with the page.

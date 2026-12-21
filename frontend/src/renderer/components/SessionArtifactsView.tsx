@@ -701,7 +701,7 @@ function ArtifactViewerBody({
 					</ArtifactZoomContext.Provider>
 					</ArtifactBarContext.Provider>
 				</div>}
-				{showingPage && page && noFeedback ? (
+				{showingPage && page && noFeedback && !publishedSlug ? (
 					<ArtifactZoomContext.Provider value={zoomController}>
 						{remotePage ? (
 							<HostArtifactPageFrame cacheGroup={`host:${hostId}:${sessionId}:${artifact.path}`} cacheKey={`host:${hostId}:${sessionId}:${artifact.path}:${artifact.updatedAt}`} hostId={hostId} key={`${page}:${artifact.updatedAt}`} path={artifact.path} sessionId={sessionId} title={artifact.name} url={page} />
@@ -717,6 +717,7 @@ function ArtifactViewerBody({
 							hostId={hostId}
 							menuActions={menuActions}
 							name={artifact.name}
+							noFeedback={noFeedback}
 							onFeedbackRequestConsumed={onFeedbackRequestConsumed}
 							path={artifact.path}
 							publishedSlug={publishedSlug}
