@@ -102,7 +102,11 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		}
 		// A thread kept here has no card on a published file: the list shows it, beside Move to page. It needs no read of the link.
 		const kept = localThreads.some((item) => item.id === shownId);
-		if (!snapshot && !kept) return;
+		if (!snapshot && !kept) {
+			// A link thread asked for while the link cannot be read has no card to show: Escape is not spent on it.
+			if (link.readFailed) useArtifactCommentsStore.getState().setShown(null);
+			return;
+		}
 		const asked = shownId !== lastShown.current;
 		lastShown.current = shownId;
 		const thread = linkThreads.find((item) => item.id === shownId);
@@ -110,7 +114,7 @@ export function useArtifactCommentQueue({ artifact, canSend: sessionTakesMessage
 		const store = useArtifactCommentsStore.getState();
 		store.setShown(null);
 		if (asked && (thread || kept)) store.setListed({ key, id: shownId });
-	}, [key, linkThreads, localThreads, publishedSlug, shownId, snapshot]);
+	}, [key, link.readFailed, linkThreads, localThreads, publishedSlug, shownId, snapshot]);
 	// Only a published file's owner sends its threads, everyone's, to the agent. Until the link is read
 	// (or while it cannot be), the session's owner, who alone sees its link here, still sends what is kept here.
 	const canSend = sessionTakesMessages && (!publishedSlug || !snapshot || snapshot.you.isOwner);

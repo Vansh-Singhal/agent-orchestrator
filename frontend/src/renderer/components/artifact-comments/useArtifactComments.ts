@@ -173,6 +173,8 @@ export function useArtifactComments(slug: string | null, { panelOpen = false, en
 		client,
 		snapshot,
 		openCount,
+		// The link could not be read, and nothing was read from it before.
+		readFailed: query.isError && !query.data,
 		// The read has every version's threads: a control plane from before ?versions=all sends only the current one's.
 		allVersions: /-all"?$/.test(query.data?.etag ?? ""),
 		refetch: query.refetch,

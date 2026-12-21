@@ -625,8 +625,8 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 			const thread = byId.get(note.threadId);
 			// Not read: a control plane from before every version's threads lists only the current one's.
 			if (!thread && !complete) return [note];
-			// Its thread, or the comment it carries, was deleted on the link.
-			if (!thread || (note.commentId && !thread.comments.some((item) => item.id === note.commentId))) {
+			// Its thread, or the comment it carries, was deleted on the link: a deleted comment stays there as an empty one.
+			if (!thread || (note.commentId && !thread.comments.find((item) => item.id === note.commentId)?.body)) {
 				changed = true;
 				return [];
 			}

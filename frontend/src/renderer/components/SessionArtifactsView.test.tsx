@@ -1782,6 +1782,17 @@ describe("SessionArtifactsView comments", () => {
 		expect(screen.getByTestId("artifact-view")).toHaveAttribute("data-published-slug", "notes-md");
 	});
 
+	it("shows an archived session's published page's threads from its link, with nothing to send and no Add feedback", async () => {
+		const current = { ...cloudSession(), isTerminated: true, cloud: { orgId: "org-1", createdByUserId: "me-1" } } as WorkspaceSession;
+		current.artifactFiles = published(current.artifactFiles);
+		const { commentsClient: client } = renderWithComments(<SessionArtifactsView request={{ key: 1, path: "report.html" }} session={current} />);
+		expect(await screen.findByTestId("local-threads-footer")).toBeInTheDocument();
+		expect(client.list).toHaveBeenCalledWith("report-html", expect.objectContaining({ allVersions: true }));
+		expect(screen.getByRole("button", { name: "Send 2 in chat" })).toBeDisabled();
+		await userEvent.click(screen.getByRole("button", { name: "report.html" }));
+		expect(screen.queryByRole("menuitem", { name: "Add feedback" })).not.toBeInTheDocument();
+	});
+
 });
 
 /** Every element the DOM gained while `run` ran, kept even if later removed: catches a list shown for a frame. */

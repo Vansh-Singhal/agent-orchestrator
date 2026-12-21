@@ -140,6 +140,37 @@ describe("useArtifactCommentQueue on a published file", () => {
 		expect(useArtifactCommentsStore.getState().shown).toBeNull();
 	});
 
+	it("drops a chat note of a link comment once it is deleted, though the thread keeps it as an empty one", async () => {
+		const first = linkSnapshot(true);
+		first.snapshot.threads[0]!.comments.push({ ...first.snapshot.threads[0]!.comments[0]!, id: "c-t1-2", clientId: "k-t1-2", author: { id: "ana", name: "Ana" }, body: "Ship it" });
+		link.list.mockResolvedValue(first);
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		await waitFor(() => expect(result.current.threads).toHaveLength(3));
+		act(() => useArtifactCommentsStore.getState().addSharedThreadToChat(key, result.current.owner, result.current.threads[0]!, "c-t1-2"));
+		expect(artifact()?.comments).toHaveLength(1);
+
+		const deleted = structuredClone(first);
+		deleted.etag = "\"r1-v1-all\"";
+		deleted.snapshot.revision = 1;
+		Object.assign(deleted.snapshot.threads[0]!.comments[1]!, { body: "", deleted: true });
+		link.list.mockResolvedValue(deleted);
+		await act(async () => { await result.current.published?.moveHere(); });
+		await waitFor(() => expect(artifact()?.comments ?? []).toEqual([]));
+	});
+
+	it("lists a chat note's kept-here thread while the link cannot be read, and shows no card for a link thread then", async () => {
+		link.list.mockRejectedValue(new Error("offline"));
+		const { result } = renderHook(() => useArtifactCommentQueue({ name: "plan.md", path: "plan.md", publishedSlug: "plan-link", sendMessage: vi.fn(), sessionId: "sess-q" }));
+		let id = "";
+		act(() => { id = useArtifactCommentsStore.getState().addThread(key, result.current.owner, { place: { kind: "file" }, body: "Kept" }); });
+		act(() => useArtifactCommentsStore.getState().setShown({ key, id }));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().listed).toEqual({ key, id }));
+		expect(useArtifactCommentsStore.getState().shown).toBeNull();
+
+		act(() => useArtifactCommentsStore.getState().setShown({ key, id: "t1" }));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().shown).toBeNull(), { timeout: 8000 });
+	});
+
 	it("keeps a link thread's chat note when a control plane from before every version's threads leaves it out", async () => {
 		const old = linkSnapshot(true);
 		old.etag = "\"r0-v1\"";
