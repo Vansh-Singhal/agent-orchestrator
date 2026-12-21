@@ -428,6 +428,20 @@ describe("ShareArtifactButton on a cloud session's file", () => {
 		await waitFor(() => expect(publishSpy).toHaveBeenCalledWith({ ...cloudFile, baseUrl: "https://cp.test", fingerprint: "fp-1", access: "restricted" }));
 	});
 
+	it("takes the link's threads' notes out of the chat box once the file is unpublished, keeping its own notes", async () => {
+		stub({ ...inspection, shareId: SHARE_ID }, { ...links, shares: [share] });
+		vi.spyOn(aoBridge.cloudShare, "unpublish").mockResolvedValue(undefined);
+		const key = artifactCommentsKey(cloudFile.sessionId, cloudFile.path);
+		const owner = { sessionId: cloudFile.sessionId, path: cloudFile.path, name: "report.html" };
+		const store = useArtifactCommentsStore.getState();
+		store.addSharedThreadToChat(key, owner, { id: "t1", place: { kind: "file" }, createdAt: "2026-12-21T00:00:00Z", comments: [{ id: "c1", body: "Theirs", createdAt: "2026-12-21T00:00:00Z", author: "Sam" }] });
+		store.add(key, owner, { place: { kind: "file" }, feedback: "Mine" });
+		await openPopover(cloudFile, "report.html", "Published");
+		await userEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+		await userEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+		await waitFor(() => expect(useArtifactCommentsStore.getState().pending[key]?.comments.map((note) => note.feedback)).toEqual(["Mine"]));
+	});
+
 	it("says nothing of comments when unpublishing a file that takes none", async () => {
 		stub({ ...inspection, shareId: SHARE_ID }, { ...links, shares: [share] });
 		await openPopover({ ...cloudFile, path: "report.pdf" }, "report.pdf", "Published");

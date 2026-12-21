@@ -327,6 +327,8 @@ type ArtifactCommentsState = {
 	 * `complete`: the read has every version's threads, so a note whose thread is missing was deleted.
 	 */
 	syncSharedNotes: (key: string, threads: readonly LocalArtifactThread[], complete: boolean) => void;
+	/** The file was unpublished, and its link's threads with it: their notes leave the chat box, but one a message carries or holds. */
+	dropSharedNotes: (key: string, held?: ReadonlySet<string>) => void;
 	/** Drops every comment on a session's artifacts, as when the session is deleted. */
 	pruneSession: (sessionId: string, hostId?: string) => void;
 	/** Drops a deleted file's comments; with `pathShared`, notes kept only by its path may be another's and stay. */
@@ -614,6 +616,15 @@ export const useArtifactCommentsStore = create<ArtifactCommentsState>((set, get)
 		return artifact && thread ? threadToChat(state, key, artifact, thread, commentId, held) : state;
 	}),
 	addSharedThreadToChat: (key, owner, thread, commentId, held) => set((state) => threadToChat(state, key, state.pending[key] ?? { ...owner, comments: [] }, thread, commentId, held, true)),
+	dropSharedNotes: (key, held) => set((state) => {
+		linkThreadsByKey.delete(key);
+		const artifact = state.pending[key];
+		if (!artifact?.comments.some((note) => note.shared)) return state;
+		const comments = artifact.comments.filter((note) => !note.shared || state.sending.includes(note.id) || held?.has(note.id));
+		if (comments.length === artifact.comments.length) return state;
+		const gone = new Set(artifact.comments.filter((note) => !comments.includes(note)).flatMap((note) => note.threadId ?? []));
+		return { pending: withComments(state.pending, key, artifact, comments), ...(state.shown?.key === key && gone.has(state.shown.id) ? { shown: null } : {}) };
+	}),
 	syncSharedNotes: (key, threads, complete) => set((state) => {
 		linkThreadsByKey.set(key, threads);
 		const artifact = state.pending[key];

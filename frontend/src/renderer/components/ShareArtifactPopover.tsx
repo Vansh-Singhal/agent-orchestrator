@@ -38,6 +38,7 @@ import { artifactCommentsKey, useArtifactCommentsStore } from "../stores/artifac
 import { useUiStore } from "../stores/ui-store";
 import { artifactCommentsKind } from "./artifact-comments/ArtifactComments";
 import { carryLocalThreads, useCarryingThreads } from "./artifact-comments/carry-local-threads";
+import { heldArtifactNoteIds } from "./chat/ArtifactNotesCards";
 import { artifactCommentsQueryKey } from "./artifact-comments/useArtifactComments";
 import { useCloudCp } from "../hooks/useCloudCp";
 import { Switch } from "./ui/switch";
@@ -982,6 +983,8 @@ function SharePanel({
 		setPhase({ ...shown, unpublishing: "busy" });
 		try {
 			await aoBridge.cloudShare.unpublish(baseUrl, shown.share.id);
+			// Its link's threads went with it: so do their notes in the chat box.
+			useArtifactCommentsStore.getState().dropSharedNotes(threadsKey, heldArtifactNoteIds(file.sessionId, file.hostId));
 			void captureRendererEvent("ao.artifacts.unpublished");
 			refreshArtifacts();
 			onChanged?.();
