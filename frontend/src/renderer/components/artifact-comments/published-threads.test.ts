@@ -17,6 +17,17 @@ describe("published threads", () => {
 		expect(publishedPlace(anchor)).toEqual(place);
 	});
 
+	it("keeps a selection's quote as the link takes it: no NUL, and nothing blank to the link at either end", async () => {
+		const anchor = await publishedAnchor({ kind: "selection", quote: "\u0085 Ship\0 on Friday. \u0085" }, "plan.md");
+		expect(anchor).toMatchObject({ quote: "Ship on Friday.", excerpt: "Ship on Friday." });
+		expect(isArtifactCommentAnchor(anchor)).toBe(true);
+		const blank = await publishedAnchor({ kind: "selection", quote: "\u0085\0\u0085" }, "plan.md");
+		expect(blank.quote).toBeUndefined();
+		expect(isArtifactCommentAnchor(blank)).toBe(true);
+		expect(isArtifactCommentAnchor({ ...anchor, quote: "\u0085" })).toBe(false);
+		expect(isArtifactCommentAnchor({ ...anchor, quote: "a\0b" })).toBe(false);
+	});
+
 	it("finds a range of lines by its first line, as the page's anchors are", async () => {
 		const anchor = await publishedAnchor({ kind: "line", line: 3, endLine: 5, code: "const a = 1;\nconst b = 2;\nconst c = 3;" }, "main.ts");
 		expect(anchor).toEqual(await publishedAnchor({ kind: "line", line: 3, endLine: 5, code: "const a = 1;" }, "main.ts"));

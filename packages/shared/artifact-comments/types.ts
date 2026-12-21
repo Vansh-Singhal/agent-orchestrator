@@ -182,7 +182,8 @@ export function isArtifactCommentTime(value: unknown): value is number {
 }
 
 function isArtifactCommentQuote(value: unknown): boolean {
-	return typeof value === "string" && value.trim() !== "" && artifactCommentLength(value) <= ARTIFACT_COMMENT_MAX_QUOTE_LENGTH;
+	// As the link checks it: not blank (U+0085 counts as blank there), and no NUL.
+	return typeof value === "string" && value.replace(/[\s\u0085]/gu, "") !== "" && !value.includes("\0") && artifactCommentLength(value) <= ARTIFACT_COMMENT_MAX_QUOTE_LENGTH;
 }
 
 /**

@@ -33,8 +33,17 @@ function wholeFileAnchor(path: string, excerpt = ""): ArtifactCommentAnchor {
 	}
 }
 
+/** Blank at either end, by the link's measure too: it also counts U+0085 as blank. */
+const EDGE_BLANK = /^[\s\u0085]+|[\s\u0085]+$/gu;
+
+/** A selection as the link takes it: with no NUL, which the link refuses, and no blank at either end. */
+function linkQuote(text: string): string {
+	const kept = [...text.replaceAll("\0", "").replace(EDGE_BLANK, "")].slice(0, ARTIFACT_COMMENT_MAX_QUOTE_LENGTH);
+	return kept.join("").replace(EDGE_BLANK, "");
+}
+
 function quoteAnchor(text: string): ArtifactCommentAnchor {
-	const quote = [...text.trim()].slice(0, ARTIFACT_COMMENT_MAX_QUOTE_LENGTH).join("");
+	const quote = linkQuote(text);
 	return quote ? { ...WHOLE_PAGE, excerpt: artifactAnchorExcerpt(quote), quote } : { ...WHOLE_PAGE, excerpt: "" };
 }
 
